@@ -178,13 +178,15 @@ forge test
 Includes:
 
 - `LiYieldVault.sol` — ERC-4626 vault; share token is `liYIELD`
-- `LiYieldLending.sol` — placeholder collateral module today; likely to be replaced or extended by a dedicated Yield Swap market
+- `SettlementIndex.sol` — publishes realized strategy yield for settlement windows such as 7D / 30D
+- `YieldSwapMarket.sol` — `liYIELD`-collateralized AMM-like fixed-vs-floating yield market for long / short views on future strategy yield
 
 Current contract intent:
 
 - `LiYieldVault.sol` is the place users deposit capital and receive ETF shares.
 - Treasury deployment into underlying Earn targets is still orchestrated off-chain by the keeper.
-- The long-term downstream utility is `liYIELD` as collateral in a Yield Swap market, not simple spot borrowing alone.
+- `SettlementIndex.sol` defines the realized yield input used to settle term markets.
+- `YieldSwapMarket.sol` prices `fixedRateBps` from a term-level quote curve, then settles against realized yield from `SettlementIndex.sol`.
 
 ## Current Scope
 
@@ -195,14 +197,14 @@ Implemented now:
 - index dashboard with strategy / equal modes
 - realtime ETF price computation and persisted price history
 - keeper allocation-plan endpoint using LI.FI quotes
-- minimal vault + lending contracts
+- minimal vault + yield swap contracts
 
 Not implemented yet:
 
 - user deposit / redeem transactions wired from the UI
 - real treasury accounting and market-backed live NAV history
 - keeper execution pipeline that submits the LI.FI routes on behalf of the treasury
-- production-grade oracle / risk controls for lending
+- production-grade settlement, oracle, and risk controls for Yield Swap
 
 ## Notes: proxy (optional)
 

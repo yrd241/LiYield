@@ -184,13 +184,15 @@ forge test
 当前包含：
 
 - `LiYieldVault.sol` — ERC-4626 vault，份额代币为 `liYIELD`
-- `LiYieldLending.sol` — 当前仍是占位的抵押模块，后续更可能被专门的 Yield Swap 市场替代或扩展
+- `SettlementIndex.sol` — 发布 7D / 30D 等结算窗口的 realized strategy yield
+- `YieldSwapMarket.sol` — 以 `liYIELD` 为抵押物、通过 AMM-like 利率曲线对固定利率报价的 Yield Swap 市场骨架
 
 当前合约意图：
 
 - `LiYieldVault.sol` 是用户存入资金并获得 ETF 份额的入口
 - 底层 Earn target 的实际资金部署仍由 keeper 在链下编排
-- 长期来看，`liYIELD` 的核心下游用途更偏向作为 Yield Swap 抵押物，而不是单纯的现货借贷
+- `SettlementIndex.sol` 定义了每个结算窗口的 realized yield 输入
+- `YieldSwapMarket.sol` 会先基于 term 级曲线给出 `fixedRateBps`，再按 `SettlementIndex.sol` 发布的 realized yield 结算
 
 ## 当前范围
 
@@ -201,14 +203,14 @@ forge test
 - `strategy / equal` 两种模式的指数首页
 - ETF 实时价格计算和价格历史记录
 - 基于 LI.FI quote 的 keeper allocation-plan 接口
-- 最小版 vault + lending 合约
+- 最小版 vault + Yield Swap 合约
 
 尚未实现：
 
 - 从前端发起真实的 deposit / redeem 交易
 - 基于真实持仓和市场价值的实时 NAV / 历史价格
 - keeper 代 treasury 实际提交并执行 LI.FI 路由
-- 借贷模块生产级预言机和风控机制
+- Yield Swap 生产级结算、预言机和风控机制
 
 ## 代理说明（可选）
 
