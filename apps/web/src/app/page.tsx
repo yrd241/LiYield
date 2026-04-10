@@ -117,16 +117,16 @@ export default function Home() {
 
             <div className="mt-6 overflow-hidden rounded-2xl border border-white/10">
               <div className="grid grid-cols-12 bg-white/5 px-4 py-3 text-xs font-medium text-white/60">
-                <div className="col-span-4">Target</div>
+                <div className="col-span-3">Target</div>
                 <div className="col-span-2">Chain</div>
                 <div className="col-span-2 text-right">Allocation</div>
-                <div className="col-span-2 text-right">APY</div>
+                <div className="col-span-3 text-right">APY</div>
                 <div className="col-span-2 text-right">Weight</div>
               </div>
               <div className="divide-y divide-white/10">
                 {(q.data?.vaults ?? []).map((v) => (
                   <div key={v.poolId} className="grid grid-cols-12 items-center px-4 py-4">
-                    <div className="col-span-4">
+                    <div className="col-span-3">
                       <div className="text-sm font-semibold text-white">
                         {v.project} <span className="text-white/60">{v.market}</span>
                       </div>
@@ -138,8 +138,8 @@ export default function Home() {
                     <div className="col-span-2 text-right text-sm tabular-nums text-white/80">
                       {formatUsd(v.tvlUsd)}
                     </div>
-                    <div className="col-span-2 text-right text-sm tabular-nums text-white/80">
-                      {formatPct(v.apy)}
+                    <div className="col-span-3 text-right text-sm tabular-nums text-white/80">
+                      <span>{formatPct(v.apy)}</span>
                       <div className="text-[11px] text-white/40">7d rank #{v.rank7d}</div>
                     </div>
                     <div className="col-span-2 flex justify-end">
