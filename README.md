@@ -66,11 +66,204 @@ Typical user types:
 
 This is generally not the first product for passive users who only want basket exposure. Those users are better served by simply holding `liYIELD`, while active users can use the Yield Swap layer for long/short yield views.
 
+## Derivatives Architecture
+
+The derivatives stack should be read in two layers:
+
+- Current repo state: a minimal on-chain skeleton with collateral custody, AMM-like fixed-rate quoting, and term settlement.
+- Target production design: add mark-to-market risk checks, liquidation, insurance, and richer quote / settlement services around the core contracts.
+
+### Derivatives Subsystem
+
+```mermaid
+flowchart LR
+    U[Trader] --> W[Yield Swap UI]
+    W --> QS[Quote + Risk Service]
+    QS --> YM[YieldSwapMarket.sol]
+    QS --> PX[ETF price / forward yield inputs]
+
+    U -->|post liYIELD| YM
+    SI[SettlementIndex.sol] --> YM
+
+    RW[Risk Watcher] --> YM
+    RW --> PX
+    RW --> LF[Liquidation Flow]
+    LF --> YM
+
+    KP[Settlement Publisher / Keeper] --> SI
+    KP --> PX
+
+    IF[Insurance / Settlement Liquidity] --> YM
+```
+
+### What Each Derivatives Module Does
+
+On-chain core:
+
+- `YieldSwapMarket.sol`: holds `liYIELD` collateral, stores term markets, computes quoted `fixedRateBps`, opens positions, and settles PnL at maturity.
+- `SettlementIndex.sol`: publishes the realized yield for each settlement term such as `7D` or `30D`.
+- Settlement liquidity pool: acts as the protocol-side balance sheet that pays profitable traders and receives trader losses.
+
+Off-chain support:
+
+- Quote + Risk Service: computes forward-yield inputs, configures term base rates, and returns safe user-facing quotes before a trade is sent on-chain.
+- Risk Watcher: marks positions against current ETF price and current term rates, tracks health, and flags accounts that should be liquidated.
+- Settlement Publisher / Keeper: computes realized strategy yield for the completed term and publishes it into `SettlementIndex`.
+
+### Trade Lifecycle
+
+1. The trader deposits `liYIELD` as collateral into `YieldSwapMarket`.
+2. The frontend or server asks for the current term quote.
+3. `YieldSwapMarket` prices a `fixedRateBps` from:
+   - term `baseRateBps`
+   - open-interest skew between longs and shorts
+   - available settlement liquidity
+   - trade size
+4. The user opens either `LongYield` or `ShortYield` with a limit on acceptable rate.
+5. The position remains open until either:
+   - the term matures and it is settled normally, or
+   - the account breaches maintenance margin and is liquidated early.
+6. At maturity, `SettlementIndex` publishes realized yield and `YieldSwapMarket` transfers final PnL between trader collateral and settlement liquidity.
+
+### Margin Model
+
+The production design should use three risk layers:
+
+- Initial margin: minimum collateral required to open a position.
+- Maintenance margin: lower threshold below which the account becomes liquidatable.
+- Settlement liquidity / insurance: protocol-side capital buffer used to absorb profitable payouts and liquidation edge cases.
+
+Practical interpretation:
+
+- `collateralAmount` is the trader's posted margin.
+- `notional` is the exposure being traded.
+- High `notional / collateral` means higher leverage and tighter liquidation distance.
+
+For production, account health should be based on marked PnL rather than waiting for final settlement only:
+
+- `equity = collateralValue + unrealizedPnL`
+- `marginRatio = equity / notional`
+- liquidate when `marginRatio < maintenanceMarginRatio`
+
+The unrealized PnL should be marked from the current term rate, not just the final settlement rate:
+
+- long yield loses when current fixed-rate market moves above the entry rate
+- short yield loses when current fixed-rate market moves below the entry rate
+
+### Liquidation Design
+
+Liquidation is not implemented in the current contracts yet, but the target design should work like this:
+
+1. A watcher computes account health from:
+   - posted `liYIELD` collateral value
+   - open notional
+   - current mark rate for the term
+   - current ETF price if collateral is valued in USD terms
+2. If the account falls below maintenance margin, anyone or approved liquidators can call `liquidatePosition`.
+3. Liquidation closes all or part of the position at the current mark rate.
+4. Losses are taken from trader collateral first.
+5. A liquidation penalty is split between:
+   - liquidator reward
+   - insurance / settlement liquidity
+6. Any remaining collateral is returned to the trader.
+
+Recommended production liquidation rules:
+
+- support partial liquidation before full liquidation
+- cap liquidation size per call to reduce market impact
+- charge a liquidation fee in `liYIELD`
+- route residual bad debt into an insurance bucket
+- freeze new opens if settlement liquidity falls below a safe threshold
+
+### Current Repo vs Target State
+
+Current contracts already do:
+
+- collateral deposit / withdrawal
+- term configuration
+- AMM-like fixed-rate quoting
+- long / short position creation with slippage protection
+- final term settlement against `SettlementIndex`
+
+Not implemented yet in contracts:
+
+- maintenance margin checks
+- mark-to-market unrealized PnL accounting
+- liquidation entrypoints
+- partial liquidation
+- insurance fund accounting
+- auto-deleveraging or emergency shutdown
+
+So the current code should be treated as the settlement core, not a production-ready derivatives risk engine.
+
 ## System Roles
 
 - `apps/web`: subscription UI, index dashboard, and later deposit / redeem / Yield Swap entrypoints.
 - `packages/server`: ETF registry, strategy catalog, index computation, price tracking, keeper allocation planning, and rebalance helpers.
 - `packages/contracts`: ETF vault shares (`liYIELD`) plus the future Yield Swap layer.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    U[User Wallet] --> W[apps/web<br/>Dashboard + Deposit + Yield Swap UI]
+    W --> S[packages/server<br/>ETF registry + strategy engine + keeper planner]
+    U --> V[LiYieldVault.sol<br/>Deposit assets / mint liYIELD]
+    V --> T[Vault Treasury]
+    S --> Q[LI.FI API / Composer]
+    Q --> E[Earn Targets<br/>Selected pools]
+    T -->|keeper executes routes| E
+
+    V --> L[liYIELD]
+    L --> Y[YieldSwapMarket.sol<br/>Post collateral / open long-short yield]
+    SI[SettlementIndex.sol<br/>Publish realized term yield] --> Y
+
+    S --> P[Price + Snapshot Storage]
+    P --> W
+    S --> W
+```
+
+The system has three distinct flows that run in parallel:
+
+- Capital flow: users deposit into `LiYieldVault`, the vault treasury is later deployed by the keeper into selected Earn targets.
+- Data flow: the server computes ETF composition, target weights, price, and history, then serves that state to the web app.
+- Derivatives flow: users can post `liYIELD` into `YieldSwapMarket`, where positions settle against realized yield published by `SettlementIndex`.
+
+### Module Breakdown
+
+`apps/web`
+
+- `src/app/page.tsx`: ETF dashboard, price display, strategy summary, and index composition UI.
+- `src/app/yield-swap/page.tsx`: entry shell for long / short yield trading on top of `liYIELD`.
+- `src/lib/api.ts`: frontend fetch layer for ETF snapshots, price, and history.
+- Role: present ETF state, guide deposits, and later expose Yield Swap entrypoints without embedding strategy logic in the client.
+
+`packages/server`
+
+- `src/config.ts`: canonical registry for ETFs, strategies, Earn targets, and scheduler settings.
+- `src/services/indexEngine.ts`: turns strategy rules into a current ETF snapshot and selected target set.
+- `src/services/allocationPlan.ts`: converts treasury balances into keeper execution plans and LI.FI quotes.
+- `src/services/price.ts`: computes ETF price from NAV and total shares.
+- `src/services/refresh.ts`: background scheduler that refreshes snapshots and appends price points.
+- `src/services/snapshotFile.ts`: persists ETF snapshots and price history to local storage.
+- `src/index.ts`: API surface for the dashboard, keeper routes, and admin refresh flow.
+- Role: act as the control plane for ETF state, strategy selection, price recording, and keeper orchestration.
+
+`packages/contracts`
+
+- `src/LiYieldVault.sol`: ERC-4626 vault where users deposit assets and receive `liYIELD`.
+- `src/YieldSwapMarket.sol`: term market where `liYIELD` collateral is used to open long / short future-yield positions, with fixed rate quotes coming from an AMM-like curve.
+- `src/SettlementIndex.sol`: publishes the realized strategy yield for a settlement term like 7D or 30D.
+- Role: hold user claims on ETF assets, custody derivative collateral, and settle fixed-vs-floating yield positions on-chain.
+
+### How The Pieces Fit Together
+
+1. A user deposits into `LiYieldVault`, which mints `liYIELD`.
+2. The server reads the ETF's configured strategy and computes the current target basket.
+3. The keeper asks the server for an allocation plan, then uses LI.FI routes to move treasury assets into Earn targets.
+4. The server refresh loop records ETF snapshots and price history for the frontend.
+5. If the user wants yield exposure rather than just ETF exposure, they post `liYIELD` into `YieldSwapMarket`.
+6. `YieldSwapMarket` quotes a fixed rate from the term curve, records the position, and later settles it using realized yield from `SettlementIndex`.
 
 ## Monorepo
 

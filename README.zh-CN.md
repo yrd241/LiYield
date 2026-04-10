@@ -66,11 +66,204 @@ Swap 的典型结构是：
 
 这通常不是面向纯被动用户的第一层产品。对于只想获得一篮子收益敞口的用户，直接持有 `liYIELD` 往往更合适；而更主动的用户可以在 Yield Swap 层表达收益率多空观点。
 
+## 衍生品架构
+
+这部分最好拆成两层来理解：
+
+- 当前仓库状态：已经有最小版链上骨架，包含抵押物托管、AMM-like 固定利率报价和 term 结算。
+- 目标生产架构：在核心合约之外，还需要补上盯市风险控制、清算、保险金和更完整的报价 / 结算服务。
+
+### 衍生品子系统
+
+```mermaid
+flowchart LR
+    U[交易用户] --> W[Yield Swap UI]
+    W --> QS[报价与风控服务]
+    QS --> YM[YieldSwapMarket.sol]
+    QS --> PX[ETF price / forward yield 输入]
+
+    U -->|抵押 liYIELD| YM
+    SI[SettlementIndex.sol] --> YM
+
+    RW[Risk Watcher] --> YM
+    RW --> PX
+    RW --> LF[Liquidation Flow]
+    LF --> YM
+
+    KP[Settlement Publisher / Keeper] --> SI
+    KP --> PX
+
+    IF[Insurance / Settlement Liquidity] --> YM
+```
+
+### 各个衍生品模块做什么
+
+链上核心：
+
+- `YieldSwapMarket.sol`：托管 `liYIELD` 抵押物，保存 term market 状态，计算 `fixedRateBps` 报价，开仓，并在到期时完成 PnL 结算。
+- `SettlementIndex.sol`：为 `7D`、`30D` 等结算 term 发布最终的 realized yield。
+- Settlement liquidity pool：协议侧的对手盘资金池，用来支付用户盈利，并接收用户亏损。
+
+链下辅助：
+
+- 报价与风控服务：计算 forward-yield 输入，配置各个 term 的 base rate，并在用户发送交易前给出可接受的报价。
+- Risk Watcher：按当前 ETF price 和当前 term rate 对仓位做盯市，持续跟踪健康度，并标记应被清算的账户。
+- Settlement Publisher / Keeper：在 term 结束后计算 realized strategy yield，并写入 `SettlementIndex`。
+
+### 一笔交易如何流转
+
+1. 交易用户先把 `liYIELD` 存入 `YieldSwapMarket` 作为抵押物。
+2. 前端或 server 请求当前 term 的报价。
+3. `YieldSwapMarket` 根据以下因素得出 `fixedRateBps`：
+   - term 的 `baseRateBps`
+   - long 和 short 的 open interest 偏斜
+   - 可用 settlement liquidity
+   - 本次交易规模
+4. 用户带着自己的限价开 `LongYield` 或 `ShortYield` 仓位。
+5. 仓位打开后，会一直持续到以下两种情况之一：
+   - term 到期，正常结算
+   - 账户跌破 maintenance margin，被提前清算
+6. 到期后，`SettlementIndex` 发布 realized yield，`YieldSwapMarket` 再在用户抵押物和 settlement liquidity 之间转移最终 PnL。
+
+### 保证金模型
+
+生产版建议至少有三层风控：
+
+- Initial margin：开仓时的最低抵押要求
+- Maintenance margin：低于这个阈值后仓位可被清算
+- Settlement liquidity / insurance：协议侧缓冲资金，用于支付盈利方和兜底极端情况
+
+在产品上可以这样理解：
+
+- `collateralAmount`：用户交的保证金
+- `notional`：用户交易的名义敞口
+- `notional / collateral` 越高，实际杠杆越高，离清算越近
+
+生产环境里，健康度不能只等到最终结算时才看，而应基于当前盯市 PnL：
+
+- `equity = collateralValue + unrealizedPnL`
+- `marginRatio = equity / notional`
+- 当 `marginRatio < maintenanceMarginRatio` 时进入可清算状态
+
+这里的 `unrealizedPnL` 应该使用当前 term 的 mark rate 来计算，而不是等最终 settlement：
+
+- 做多收益率时，如果当前固定利率市场继续上行，旧多头会先承受浮亏
+- 做空收益率时，如果当前固定利率市场继续下行，旧空头会先承受浮亏
+
+### 清算设计
+
+当前合约还没有实现清算入口，但目标设计建议如下：
+
+1. 风控 watcher 结合以下数据计算账户健康度：
+   - 抵押的 `liYIELD` 数量及其当前价值
+   - 未平仓 notional
+   - 当前 term 的 mark rate
+   - ETF 当前 price（如果保证金按美元价值计）
+2. 当账户低于 maintenance margin 后，任何人或白名单 liquidator 都可以调用 `liquidatePosition`。
+3. 清算时按当前 mark rate 平掉全部或部分仓位。
+4. 亏损先从用户抵押物里扣除。
+5. 清算罚金在以下两方之间分配：
+   - liquidator 奖励
+   - insurance / settlement liquidity
+6. 剩余抵押物再返还给用户。
+
+建议的生产版清算规则：
+
+- 优先支持 partial liquidation，而不是一次性全平
+- 每次清算限制最大规模，降低冲击
+- 清算手续费以 `liYIELD` 计提
+- 剩余坏账进入 insurance bucket
+- 当 settlement liquidity 过低时，禁止继续开新仓
+
+### 当前仓库与目标状态
+
+当前合约已经支持：
+
+- 抵押物存取
+- term 配置
+- AMM-like 固定利率报价
+- 带滑点保护的 long / short 开仓
+- 基于 `SettlementIndex` 的 term 最终结算
+
+当前还没做的部分：
+
+- maintenance margin 检查
+- 基于盯市的 unrealized PnL 计算
+- liquidation 入口
+- partial liquidation
+- insurance fund 记账
+- auto-deleveraging 或 emergency shutdown
+
+所以现在这套代码更适合作为“结算核心骨架”，还不能算生产级的衍生品风险引擎。
+
 ## 系统职责
 
 - `apps/web`: 申购入口、指数看板，以及后续的存入 / 赎回 / Yield Swap 入口。
 - `packages/server`: ETF 注册表、策略目录、指数计算、价格记录、keeper 分配计划和再平衡辅助逻辑。
 - `packages/contracts`: `liYIELD` ETF 份额逻辑，以及后续的 Yield Swap 层。
+
+## 架构图
+
+```mermaid
+flowchart TD
+    U[用户钱包] --> W[apps/web<br/>Dashboard + Deposit + Yield Swap UI]
+    W --> S[packages/server<br/>ETF 注册表 + 策略引擎 + keeper planner]
+    U --> V[LiYieldVault.sol<br/>存入资产 / 铸造 liYIELD]
+    V --> T[Vault Treasury]
+    S --> Q[LI.FI API / Composer]
+    Q --> E[Earn Targets<br/>策略选中的收益池]
+    T -->|keeper 执行路由| E
+
+    V --> L[liYIELD]
+    L --> Y[YieldSwapMarket.sol<br/>抵押 / 开多空收益率仓位]
+    SI[SettlementIndex.sol<br/>发布 term realized yield] --> Y
+
+    S --> P[价格与快照存储]
+    P --> W
+    S --> W
+```
+
+整个系统同时存在三条主线：
+
+- 资金流：用户先把资金存进 `LiYieldVault`，随后 keeper 再把 vault treasury 部署到底层 Earn targets。
+- 数据流：server 计算 ETF 成分、目标权重、价格与历史曲线，再把这些状态提供给前端。
+- 衍生品流：用户可以把 `liYIELD` 抵押到 `YieldSwapMarket`，并按 `SettlementIndex` 发布的 realized yield 结算收益率多空仓位。
+
+### 模块拆解
+
+`apps/web`
+
+- `src/app/page.tsx`：ETF 首页，看板里展示 ETF price、策略摘要和成分池。
+- `src/app/yield-swap/page.tsx`：Yield Swap 入口页面，后续承接 long / short yield 交易。
+- `src/lib/api.ts`：前端获取 ETF snapshot、price 和 history 的 API 封装。
+- 职责：负责展示 ETF 状态、引导用户存入，以及后续暴露 Yield Swap 交互入口；不在前端直接实现策略逻辑。
+
+`packages/server`
+
+- `src/config.ts`：ETF、strategy、Earn target 和定时任务配置的总注册表。
+- `src/services/indexEngine.ts`：把策略规则转换成当前 ETF 快照和选中目标池。
+- `src/services/allocationPlan.ts`：根据 treasury 余额生成 keeper 分配计划，并向 LI.FI 请求 quote。
+- `src/services/price.ts`：根据 NAV 和总份额计算 ETF price。
+- `src/services/refresh.ts`：后台 scheduler，定时刷新快照并记录价格点。
+- `src/services/snapshotFile.ts`：把 ETF 快照和价格历史持久化到本地文件。
+- `src/index.ts`：对外暴露 dashboard、keeper 和 admin 刷新接口。
+- 职责：作为 ETF 的控制平面，统一负责策略选择、价格记录、状态持久化和 keeper 编排。
+
+`packages/contracts`
+
+- `src/LiYieldVault.sol`：ERC-4626 vault，用户在这里存入资产并获得 `liYIELD`。
+- `src/YieldSwapMarket.sol`：收益率 term market，用户用 `liYIELD` 做抵押，根据 AMM-like 曲线获得固定利率报价并开 long / short 仓位。
+- `src/SettlementIndex.sol`：为 7D / 30D 等 term 发布最终的 realized strategy yield。
+- 职责：在链上保存用户对 ETF 资产的份额、托管衍生品抵押物，并完成 fixed-vs-floating yield 的最终结算。
+
+### 模块如何协作
+
+1. 用户先存入 `LiYieldVault`，合约铸造 `liYIELD`。
+2. Server 读取 ETF 绑定的 strategy，计算当前应持有的目标池组合。
+3. Keeper 向 server 获取 allocation plan，再通过 LI.FI 路由把 treasury 资金部署到底层 Earn targets。
+4. Server 的后台刷新任务持续记录 ETF snapshot 和 price history，供前端展示。
+5. 如果用户想交易未来收益率，而不是只持有 ETF，就把 `liYIELD` 抵押进 `YieldSwapMarket`。
+6. `YieldSwapMarket` 先从 term 曲线给出固定利率报价，开仓后在到期时按 `SettlementIndex` 的 realized yield 结算。
 
 ## Monorepo
 
