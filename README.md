@@ -5,15 +5,18 @@ Language: English | [中文](/Users/ww/Documents/LiYield/README.zh-CN.md)
 
 ## Product Flow
 
-LiYield is modeled as a vault-first ETF product, not a user-by-user routing UI.
+LiYield is modeled as a vault-first ETF platform, where each ETF is backed by its own strategy.
 
 1. Users deposit assets into the LiYield vault.
 2. The vault mints ETF shares (`liYIELD`) to represent each user's proportional claim.
 3. The backend keeper reads the vault treasury's investable balance.
-4. The keeper applies the strategy defined in `packages/server/src/config.ts`.
-5. The keeper requests LI.FI quotes and routes treasury funds into supported Earn targets.
-6. Index composition, target weights, and projected APY are exposed to the frontend through the server API.
-7. Users track index state and, later, can use `liYIELD` as collateral in the lending module.
+4. The keeper loads the ETF's strategy definition from `packages/server/src/config.ts`.
+5. The current default strategy rebalances weekly and selects the top 3 pools by trailing 7-day yield.
+6. Targets that fall out of the top 3 are exited on the next rebalance cycle.
+7. The keeper requests LI.FI quotes and routes treasury funds into the selected Earn targets.
+8. ETF price is computed from NAV and total shares, and price points are recorded by the background refresh scheduler.
+9. Index composition, target weights, and projected APY are exposed to the frontend through the server API.
+10. Users track index state and, later, can use `liYIELD` as collateral in the lending module.
 
 The key rule is:
 
@@ -24,7 +27,7 @@ The key rule is:
 ## System Roles
 
 - `apps/web`: subscription UI, index dashboard, and later deposit / redeem / borrow entrypoints.
-- `packages/server`: strategy catalog, index computation, keeper allocation planning, and rebalance helpers.
+- `packages/server`: ETF registry, strategy catalog, index computation, price tracking, keeper allocation planning, and rebalance helpers.
 - `packages/contracts`: vault shares (`liYIELD`) plus the minimal lending module.
 
 ## Monorepo
@@ -71,14 +74,14 @@ Routes:
 
 What the UI should eventually do:
 
-- Show index composition, strategy weights, projected APY, and later NAV / price history.
+- Show ETF composition, strategy rules, projected APY, and ETF price / price history.
 - Let users deposit into the vault and receive `liYIELD`.
 - Show whether treasury capital is idle, deployed, or pending keeper execution.
 - Let users use `liYIELD` as collateral once the lending flow is wired.
 
 ## Chain-off server (`packages/server`)
 
-Maintains an Earn-target strategy catalog, computes index weights, persists snapshots, and exposes keeper allocation planning for vault treasury deployments via LI.FI Composer.
+Maintains an ETF registry plus strategy catalog, computes allocations, persists snapshots, records ETF prices, and exposes keeper allocation planning for vault treasury deployments via LI.FI Composer.
 
 ```bash
 cd packages/server && npm install && npm run dev
@@ -86,18 +89,38 @@ cd packages/server && npm install && npm run dev
 
 - `GET /` — mini docs page (HTML in browser, JSON in curl)
 - `GET /health` — liveness
-- `GET /api/index?mode=strategy|equal` — weighted basket (strategy or equal)
-- `GET /api/earn/targets` — current Earn target catalog used by the strategy
-- `POST /api/keeper/allocation-plan` — split treasury funds across targets and fetch LI.FI quotes
-- `POST /api/admin/refresh` — save snapshot to `packages/server/data/index-snapshot.json`
+- `GET /api/etfs` — list configured ETFs and their bound strategies
+- `GET /api/index?etfId=liyield-core&mode=strategy|equal` — ETF snapshot for a given strategy mode
+- `GET /api/earn/targets?etfId=liyield-core` — current candidate targets and strategy-selected targets
+- `GET /api/etfs/:etfId/price` — realtime ETF price derived from NAV / shares
+- `GET /api/etfs/:etfId/price/history` — recorded ETF price points
+- `POST /api/keeper/allocation-plan` — split treasury funds across selected targets and fetch LI.FI quotes
+- `POST /api/admin/refresh` — manually save a snapshot and append a new ETF price point
 - `GET /api/keeper/rebalance` — diff vs last saved snapshot
 
-Tune targets in `packages/server/src/config.ts` (`defaultEarnTargets`). Optional: `LIFI_API_KEY` for partner-authenticated LI.FI calls, and `LIYIELD_ADMIN_TOKEN` (Bearer) to lock admin/keeper routes in production; if unset, those routes stay open for local dev.
+Tune ETFs, strategies, and targets in `packages/server/src/config.ts` (`defaultEtfs`, `defaultStrategies`, `defaultEarnTargets`). Optional: `LIFI_API_KEY` for partner-authenticated LI.FI calls, `LIYIELD_ADMIN_TOKEN` (Bearer) to lock admin/keeper routes in production, and `LIYIELD_AUTO_REFRESH_ENABLED` / `LIYIELD_AUTO_REFRESH_INTERVAL_MS` / `LIYIELD_AUTO_REFRESH_INITIAL_DELAY_MS` to control background price recording.
+
+Current default strategy:
+
+- Rebalance cadence: weekly
+- Selection rule: trailing 7-day APY
+- Selection count: top 3 pools
+- Weighting: equal weight across the selected 3 pools
+- Exit rule: pools that are no longer in the top 3 are removed on rebalance
+
+Current price recording behavior:
+
+- A background scheduler starts when the server boots.
+- By default it refreshes all configured ETFs every 1 hour.
+- Each refresh persists the latest snapshot and appends a new ETF price point.
+- `POST /api/admin/refresh` remains available for manual refreshes.
 
 Server responsibilities:
 
-- Keep the canonical target list for the ETF strategy.
-- Convert strategy weights into an index snapshot for the frontend.
+- Keep the canonical ETF and strategy registry.
+- Convert strategy rules into an ETF snapshot for the frontend.
+- Calculate and expose ETF price from NAV and total shares.
+- Record ETF price history on scheduled refresh.
 - Generate keeper execution plans from treasury balances.
 - Compare stored snapshots with current targets to decide whether rebalancing is needed.
 
@@ -124,15 +147,17 @@ Current contract intent:
 
 Implemented now:
 
-- Earn-first strategy catalog in the server
+- ETF + strategy registry in the server
+- weekly top-3-by-7d-yield strategy skeleton
 - index dashboard with strategy / equal modes
+- realtime ETF price computation and persisted price history
 - keeper allocation-plan endpoint using LI.FI quotes
 - minimal vault + lending contracts
 
 Not implemented yet:
 
 - user deposit / redeem transactions wired from the UI
-- real treasury accounting and live NAV history
+- real treasury accounting and market-backed live NAV history
 - keeper execution pipeline that submits the LI.FI routes on behalf of the treasury
 - production-grade oracle / risk controls for lending
 

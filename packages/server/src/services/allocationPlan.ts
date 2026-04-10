@@ -11,7 +11,7 @@ export async function buildAllocationPlan(req: AllocationPlanRequest): Promise<A
   const mode = req.mode ?? "strategy";
   const total = BigInt(req.investableAmount);
   const recipientAddress = req.recipientAddress ?? req.treasuryAddress;
-  const snapshot = await buildIndexSnapshot(0, mode);
+  const snapshot = await buildIndexSnapshot(0, mode, req.etfId);
 
   let assigned = 0n;
   const allocations: AllocationPlanItem[] = await Promise.all(
@@ -33,6 +33,7 @@ export async function buildAllocationPlan(req: AllocationPlanRequest): Promise<A
   return {
     computedAt: new Date().toISOString(),
     mode,
+    etf: snapshot.etf,
     treasury: {
       chainId: req.treasuryChain,
       token: req.treasuryToken,
@@ -79,6 +80,8 @@ async function quoteAllocation(
       allocatedAmount: input.allocatedAmount,
       toToken: vault.toToken,
       expectedApy: vault.apy,
+      recentApy7d: vault.recentApy7d,
+      rank7d: vault.rank7d,
       thesis: vault.thesis,
       quote,
     };
@@ -95,6 +98,8 @@ async function quoteAllocation(
       allocatedAmount: input.allocatedAmount,
       toToken: vault.toToken,
       expectedApy: vault.apy,
+      recentApy7d: vault.recentApy7d,
+      rank7d: vault.rank7d,
       thesis: vault.thesis,
       quote: null,
       error: message,

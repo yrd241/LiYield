@@ -13,22 +13,23 @@ import { formatPct, formatUsd } from "../lib/format";
 
 export default function Home() {
   const [mode, setMode] = useState<IndexWeightMode>("strategy");
+  const etfId = "liyield-core";
   const q = useQuery({
-    queryKey: ["index", mode],
-    queryFn: () => fetchIndex(mode),
+    queryKey: ["index", etfId, mode],
+    queryFn: () => fetchIndex(mode, etfId),
     refetchInterval: 60_000,
   });
 
   const metrics = useMemo(() => {
     const snap = q.data;
     if (!snap) return null;
-    const total = snap.vaults.reduce((s, v) => s + v.tvlUsd, 0);
+    const total = snap.totalTvlUsd;
     const weightedApy =
       total > 0
         ? snap.vaults.reduce((s, v) => s + v.apy * (v.weightBps / 10_000), 0)
         : 0;
     const uniqueChains = new Set(snap.vaults.map((v) => v.chain)).size;
-    return { total, weightedApy, uniqueChains };
+    return { total, weightedApy, uniqueChains, priceUsd: snap.priceUsd };
   }, [q.data]);
 
   return (
@@ -43,11 +44,16 @@ export default function Home() {
                 Powered by LI.FI Composer + Earn-target strategy
               </div>
               <h1 className="mt-4 text-3xl font-semibold tracking-tight text-white md:text-4xl">
-                LiYield Index Dashboard
+                {q.data?.etf.name ?? "LiYield Index Dashboard"}
               </h1>
               <p className="mt-2 text-white/60">
                 Users subscribe by depositing into the LiYield vault, then a backend keeper routes treasury capital into
                 supported Earn targets via LI.FI Composer.
+              </p>
+              <p className="mt-2 text-xs text-white/45">
+                Strategy: {q.data?.strategy.name ?? "Weekly Top 3 APY"}.
+                {" "}Rebalances {q.data?.strategy.rebalanceCadence ?? "weekly"} using the top{" "}
+                {q.data?.strategy.selectionTopN ?? 3} pools by trailing {q.data?.strategy.lookbackDays ?? 7}-day yield.
               </p>
             </div>
             <ModeToggle value={mode} onChange={setMode} />
@@ -66,11 +72,18 @@ export default function Home() {
             </Card>
           ) : null}
 
-          <section className="grid gap-4 md:grid-cols-3">
+          <section className="grid gap-4 md:grid-cols-4">
             <Card>
               <CardTitle>Total Index NAV (synthetic)</CardTitle>
               <CardValue>{metrics ? formatUsd(metrics.total) : "—"}</CardValue>
               <div className="mt-3 text-xs text-white/50">Updated: {q.data?.computedAt ?? "—"}</div>
+            </Card>
+            <Card>
+              <CardTitle>ETF Price</CardTitle>
+              <CardValue>{metrics ? formatUsd(metrics.priceUsd) : "—"}</CardValue>
+              <div className="mt-3 text-xs text-white/50">
+                Shares: {q.data?.totalShares?.toLocaleString("en-US") ?? "—"}
+              </div>
             </Card>
             <Card>
               <CardTitle>Strategy APY (by weights)</CardTitle>
@@ -94,7 +107,7 @@ export default function Home() {
               </div>
               <a
                 className="rounded-full bg-white/10 px-4 py-2 text-sm text-white/80 ring-1 ring-white/10 hover:bg-white/15"
-                href="http://localhost:8787/api/index?mode=strategy"
+                href={`http://localhost:8787/api/index?etfId=${etfId}&mode=strategy`}
                 target="_blank"
                 rel="noreferrer"
               >
@@ -127,6 +140,7 @@ export default function Home() {
                     </div>
                     <div className="col-span-2 text-right text-sm tabular-nums text-white/80">
                       {formatPct(v.apy)}
+                      <div className="text-[11px] text-white/40">7d rank #{v.rank7d}</div>
                     </div>
                     <div className="col-span-2 flex justify-end">
                       <WeightBar bps={v.weightBps} />

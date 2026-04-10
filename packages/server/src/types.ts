@@ -1,4 +1,7 @@
 export type IndexWeightMode = "strategy" | "equal";
+export type RebalanceCadence = "weekly";
+export type StrategyMetric = "apy_7d";
+export type StrategyWeighting = "equal";
 
 export type EarnTargetConfig = {
   id: string;
@@ -8,9 +11,31 @@ export type EarnTargetConfig = {
   market: string;
   category: "staking" | "vault" | "lending";
   toToken: string;
-  targetWeightBps: number;
   expectedApy: number;
+  recentApy7d: number;
   thesis: string;
+};
+
+export type EtfStrategyConfig = {
+  id: string;
+  name: string;
+  description: string;
+  rebalanceCadence: RebalanceCadence;
+  lookbackDays: number;
+  selectionMetric: StrategyMetric;
+  selectionTopN: number;
+  weighting: StrategyWeighting;
+  candidateTargetIds: string[];
+};
+
+export type EtfConfig = {
+  id: string;
+  symbol: string;
+  name: string;
+  description: string;
+  strategyId: string;
+  totalShares: number;
+  navUsd: number;
 };
 
 export type LifiToken = {
@@ -35,21 +60,57 @@ export type WeightedVault = {
   category: EarnTargetConfig["category"];
   tvlUsd: number;
   apy: number;
+  recentApy7d: number;
   weightBps: number;
+  rank7d: number;
+  selectedByStrategy: boolean;
   priceUsd: number | null;
   composerReady: boolean;
   thesis: string;
-  /** Share of index NAV in basis points (10000 = 100%). */
+};
+
+export type StrategySummary = {
+  id: string;
+  name: string;
+  description: string;
+  rebalanceCadence: RebalanceCadence;
+  lookbackDays: number;
+  selectionMetric: StrategyMetric;
+  selectionTopN: number;
+  weighting: StrategyWeighting;
+  candidateCount: number;
+  selectedCount: number;
+  nextRebalanceAt: string;
+};
+
+export type EtfSummary = {
+  id: string;
+  symbol: string;
+  name: string;
+  description: string;
+};
+
+export type EtfPricePoint = {
+  etfId: string;
+  timestamp: string;
+  priceUsd: number;
+  navUsd: number;
+  totalShares: number;
 };
 
 export type IndexSnapshot = {
   computedAt: string;
   mode: IndexWeightMode;
+  etf: EtfSummary;
+  strategy: StrategySummary;
   totalTvlUsd: number;
+  totalShares: number;
+  priceUsd: number;
   vaults: WeightedVault[];
 };
 
 export type AllocationPlanRequest = {
+  etfId?: string;
   treasuryChain: number;
   treasuryToken: string;
   investableAmount: string;
@@ -78,6 +139,8 @@ export type AllocationPlanItem = {
   allocatedAmount: string;
   toToken: string;
   expectedApy: number;
+  recentApy7d: number;
+  rank7d: number;
   thesis: string;
   quote: QuoteSummary | null;
   error?: string;
@@ -86,6 +149,7 @@ export type AllocationPlanItem = {
 export type AllocationPlan = {
   computedAt: string;
   mode: IndexWeightMode;
+  etf: EtfSummary;
   treasury: {
     chainId: number;
     token: string;

@@ -5,15 +5,18 @@ LiYield 是一个由 LI.FI Earn 和 Composer 驱动的跨链 DeFi ETF 原型。
 
 ## 产品流程
 
-LiYield 采用的是“先入金到 vault，再由 keeper 统一执行”的 ETF 模式，而不是让用户自己逐笔路由到底层收益池。
+LiYield 采用的是“先入金到 vault，再由 keeper 统一执行”的 ETF 模式。每一个 ETF 背后都绑定一个独立的 strategy，而不是让用户自己逐笔路由到底层收益池。
 
 1. 用户先将资产存入 LiYield vault。
 2. Vault 铸造 ETF 份额代币 `liYIELD`，表示用户对总资产的按份额权益。
 3. 后端 keeper 读取 vault treasury 当前可投资的资金余额。
-4. Keeper 按 `packages/server/src/config.ts` 中定义的策略执行资金分配。
-5. Keeper 请求 LI.FI quote，并将 treasury 资金路由到支持的 Earn targets。
-6. 指数组成、目标权重和预估 APY 通过 server API 暴露给前端。
-7. 用户查看指数状态，并在后续把 `liYIELD` 作为抵押物接入借贷模块。
+4. Keeper 加载该 ETF 对应的 strategy 定义。
+5. 当前默认 strategy 为“每周调仓一次，按过去 7 天收益率筛选收益最高的 3 个资金池”。
+6. 不再位于 Top 3 的池子会在下一次调仓时退出。
+7. Keeper 请求 LI.FI quote，并将 treasury 资金路由到入选的 Earn targets。
+8. ETF price 由 NAV 和总份额计算得出；后台定时刷新任务会持续记录价格点。
+9. 指数组成、目标权重和预估 APY 通过 server API 暴露给前端。
+10. 用户查看指数状态，并在后续把 `liYIELD` 作为抵押物接入借贷模块。
 
 核心原则是：
 
@@ -24,7 +27,7 @@ LiYield 采用的是“先入金到 vault，再由 keeper 统一执行”的 ETF
 ## 系统职责
 
 - `apps/web`: 申购入口、指数看板，以及后续的存入 / 赎回 / 借贷入口。
-- `packages/server`: 策略目标目录、指数计算、keeper 分配计划和再平衡辅助逻辑。
+- `packages/server`: ETF 注册表、策略目录、指数计算、价格记录、keeper 分配计划和再平衡辅助逻辑。
 - `packages/contracts`: `liYIELD` 份额逻辑和最小借贷模块。
 
 ## Monorepo
@@ -71,14 +74,14 @@ echo 'NEXT_PUBLIC_API_BASE=http://localhost:8787' > .env.local
 
 前端最终应承担的职责：
 
-- 展示指数成分、策略权重、预估 APY，以及后续的 NAV / 价格历史
+- 展示 ETF 成分、策略规则、预估 APY，以及 ETF price / 价格历史
 - 让用户存入 vault 并获得 `liYIELD`
 - 展示 treasury 资金是 idle、已部署还是等待 keeper 执行
 - 在借贷流程接通后，让用户用 `liYIELD` 做抵押
 
 ## 链下服务 (`packages/server`)
 
-Server 维护 Earn-target 策略目录，计算指数权重，持久化快照，并通过 LI.FI Composer 为 vault treasury 生成 keeper 分配计划。
+Server 维护 ETF 注册表和策略目录，计算资金分配，持久化快照，记录 ETF 价格，并通过 LI.FI Composer 为 vault treasury 生成 keeper 分配计划。
 
 ```bash
 cd packages/server && npm install && npm run dev
@@ -88,21 +91,42 @@ cd packages/server && npm install && npm run dev
 
 - `GET /` — 简单文档页（浏览器返回 HTML，curl 返回 JSON）
 - `GET /health` — 健康检查
-- `GET /api/index?mode=strategy|equal` — 指数快照（策略权重 / 等权）
-- `GET /api/earn/targets` — 当前策略使用的 Earn target 列表
-- `POST /api/keeper/allocation-plan` — 按目标权重拆分 treasury 资金并生成 LI.FI quotes
-- `POST /api/admin/refresh` — 将最新快照保存到 `packages/server/data/index-snapshot.json`
+- `GET /api/etfs` — 返回当前配置的 ETF 列表及其绑定的 strategy
+- `GET /api/index?etfId=liyield-core&mode=strategy|equal` — 返回指定 ETF 的快照
+- `GET /api/earn/targets?etfId=liyield-core` — 返回该 ETF 的候选池和策略选中池
+- `GET /api/etfs/:etfId/price` — 返回实时 ETF price（NAV / totalShares）
+- `GET /api/etfs/:etfId/price/history` — 返回已记录的 ETF 价格点
+- `POST /api/keeper/allocation-plan` — 按入选目标拆分 treasury 资金并生成 LI.FI quotes
+- `POST /api/admin/refresh` — 手动保存快照并追加一个新的 ETF 价格点
 - `GET /api/keeper/rebalance` — 对比当前目标和上次快照，生成再平衡 diff
 
-可在 `packages/server/src/config.ts` 的 `defaultEarnTargets` 中调整目标池。可选环境变量：
+可在 `packages/server/src/config.ts` 的 `defaultEtfs`、`defaultStrategies`、`defaultEarnTargets` 中分别调整 ETF、strategy 和目标池。可选环境变量：
 
 - `LIFI_API_KEY`：用于携带合作方身份调用 LI.FI API
 - `LIYIELD_ADMIN_TOKEN`：用于保护 admin / keeper 路由；本地未设置时默认开放
+- `LIYIELD_AUTO_REFRESH_ENABLED` / `LIYIELD_AUTO_REFRESH_INTERVAL_MS` / `LIYIELD_AUTO_REFRESH_INITIAL_DELAY_MS`：用于控制后台自动价格记录任务
+
+当前默认 strategy：
+
+- 调仓频率：每周一次
+- 选择规则：过去 7 天收益率
+- 选择数量：Top 3 资金池
+- 权重方式：3 个入选池等权
+- 退出规则：不在 Top 3 中的池子在调仓时退出
+
+当前价格记录方式：
+
+- Server 启动时会拉起后台 scheduler
+- 默认每 1 小时刷新一次所有已配置 ETF
+- 每次刷新都会持久化最新快照，并追加一个 ETF 价格点
+- `POST /api/admin/refresh` 仍然可用于手动刷新
 
 Server 的职责：
 
-- 维护 ETF 策略的目标池列表
-- 将策略权重转换成前端可消费的指数快照
+- 维护 ETF 与 strategy 的注册表
+- 将策略规则转换成前端可消费的 ETF 快照
+- 基于 NAV 和总份额计算并暴露 ETF price
+- 在定时刷新时记录 ETF 价格历史
 - 基于 treasury 余额生成 keeper 执行计划
 - 比较历史快照和当前目标，判断是否需要再平衡
 
@@ -129,15 +153,17 @@ forge test
 
 已实现：
 
-- server 侧 Earn-first 策略目录
+- server 侧 ETF + strategy 注册表
+- “过去 7 天收益 Top 3、周频调仓”策略骨架
 - `strategy / equal` 两种模式的指数首页
+- ETF 实时价格计算和价格历史记录
 - 基于 LI.FI quote 的 keeper allocation-plan 接口
 - 最小版 vault + lending 合约
 
 尚未实现：
 
 - 从前端发起真实的 deposit / redeem 交易
-- 真实 treasury 会计和实时 NAV / 历史价格
+- 基于真实持仓和市场价值的实时 NAV / 历史价格
 - keeper 代 treasury 实际提交并执行 LI.FI 路由
 - 借贷模块生产级预言机和风控机制
 

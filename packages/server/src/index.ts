@@ -3,12 +3,15 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { z } from "zod";
 
-import { buildAllocationPlan } from "./services/allocationPlan.js";
-import { serverConfig } from "./config.js";
+import { defaultEtfId, serverConfig } from "./config.js";
 import { adminAuth } from "./middleware/adminAuth.js";
-import { buildIndexSnapshot } from "./services/indexEngine.js";
+import { buildAllocationPlan } from "./services/allocationPlan.js";
+import { listEtfs } from "./services/etfRegistry.js";
+import { buildIndexSnapshot, buildTargetCatalog } from "./services/indexEngine.js";
+import { getPriceHistory, getRealtimePrice } from "./services/price.js";
 import { diffSnapshots } from "./services/rebalance.js";
-import { readLastSnapshot, writeSnapshot } from "./services/snapshotFile.js";
+import { refreshEtfSnapshot, startAutoRefreshScheduler } from "./services/refresh.js";
+import { readLastSnapshot } from "./services/snapshotFile.js";
 
 const app = new Hono();
 
@@ -31,8 +34,10 @@ app.get("/", (c) => {
 <p>API is running. Try:</p>
 <ul>
 <li><a href="/health">/health</a></li>
-<li><a href="/api/index">/api/index</a> — <code>?mode=strategy</code> or <code>equal</code></li>
-<li><a href="/api/earn/targets">/api/earn/targets</a></li>
+<li><a href="/api/etfs">/api/etfs</a></li>
+<li><a href="/api/index">/api/index</a> — <code>?etfId=${defaultEtfId}&mode=strategy</code></li>
+<li><a href="/api/earn/targets">/api/earn/targets</a> — <code>?etfId=${defaultEtfId}</code></li>
+<li><a href="/api/etfs/${defaultEtfId}/price">/api/etfs/${defaultEtfId}/price</a></li>
 <li><code>POST /api/keeper/allocation-plan</code></li>
 </ul>
 </body></html>`);
@@ -43,8 +48,11 @@ app.get("/", (c) => {
     docs: "Open in browser for HTML, or use the links below.",
     endpoints: {
       health: "/health",
-      index: "/api/index?mode=strategy",
-      earnTargets: "/api/earn/targets",
+      etfs: "/api/etfs",
+      index: `/api/index?etfId=${defaultEtfId}&mode=strategy`,
+      earnTargets: `/api/earn/targets?etfId=${defaultEtfId}`,
+      etfPrice: `/api/etfs/${defaultEtfId}/price`,
+      etfPriceHistory: `/api/etfs/${defaultEtfId}/price/history`,
       keeperAllocationPlan: "POST /api/keeper/allocation-plan",
     },
   });
@@ -59,22 +67,52 @@ app.get("/health", (c) =>
 );
 
 const modeSchema = z.enum(["strategy", "equal"]).optional().default("strategy");
+const etfIdSchema = z.string().min(1).optional().default(defaultEtfId);
+
+app.get("/api/etfs", (c) => {
+  const etfs = listEtfs().map((etf) => ({
+    id: etf.id,
+    symbol: etf.symbol,
+    name: etf.name,
+    description: etf.description,
+    strategyId: etf.strategyId,
+  }));
+
+  return c.json({ etfs });
+});
 
 app.get("/api/index", async (c) => {
   const mode = modeSchema.parse(c.req.query("mode") ?? "strategy");
-  const snap = await buildIndexSnapshot(serverConfig.lifiCacheTtlMs, mode);
+  const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
+  const snap = await buildIndexSnapshot(serverConfig.lifiCacheTtlMs, mode, etfId);
   return c.json(snap);
 });
 
 app.get("/api/earn/targets", async (c) => {
-  const snap = await buildIndexSnapshot(serverConfig.lifiCacheTtlMs, "strategy");
+  const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
+  const targets = await buildTargetCatalog(serverConfig.lifiCacheTtlMs, etfId);
   return c.json({
-    computedAt: snap.computedAt,
-    targets: snap.vaults,
+    computedAt: new Date().toISOString(),
+    etfId,
+    targets,
   });
 });
 
+app.get("/api/etfs/:etfId/price", async (c) => {
+  const etfId = etfIdSchema.parse(c.req.param("etfId") ?? defaultEtfId);
+  const price = await getRealtimePrice(etfId);
+  return c.json(price);
+});
+
+app.get("/api/etfs/:etfId/price/history", async (c) => {
+  const etfId = etfIdSchema.parse(c.req.param("etfId") ?? defaultEtfId);
+  const limit = Math.max(0, Number(c.req.query("limit")) || serverConfig.priceHistoryLimit);
+  const history = await getPriceHistory(etfId, limit);
+  return c.json({ etfId, history });
+});
+
 const allocationPlanSchema = z.object({
+  etfId: z.string().min(1).optional(),
   treasuryChain: z.number().int().positive(),
   treasuryToken: z.string().min(1),
   investableAmount: z.string().regex(/^\d+$/),
@@ -93,29 +131,34 @@ app.post("/api/keeper/allocation-plan", adminAuth, async (c) => {
 
 app.post("/api/admin/refresh", adminAuth, async (c) => {
   const mode = modeSchema.parse(c.req.query("mode") ?? "strategy");
-  const snap = await buildIndexSnapshot(0, mode);
-  await writeSnapshot(snap);
+  const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
+  const snap = await refreshEtfSnapshot(etfId, mode);
   return c.json({ saved: true, snapshot: snap });
 });
 
 app.get("/api/admin/snapshot", adminAuth, async (c) => {
-  const snap = await readLastSnapshot();
+  const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
+  const snap = await readLastSnapshot(etfId);
   if (!snap) return c.json({ snapshot: null });
   return c.json({ snapshot: snap });
 });
 
 app.get("/api/keeper/rebalance", adminAuth, async (c) => {
   const mode = modeSchema.parse(c.req.query("mode") ?? "strategy");
-  const prev = await readLastSnapshot();
-  const next = await buildIndexSnapshot(serverConfig.lifiCacheTtlMs, mode);
+  const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
+  const prev = await readLastSnapshot(etfId);
+  const next = await buildIndexSnapshot(serverConfig.lifiCacheTtlMs, mode, etfId);
   const diff = diffSnapshots(prev, next);
   return c.json({
+    etfId,
     previousComputedAt: prev?.computedAt ?? null,
     nextComputedAt: next.computedAt,
     diff,
     nextSnapshot: next,
   });
 });
+
+startAutoRefreshScheduler();
 
 serve(
   {
