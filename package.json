@@ -1,11 +1,18 @@
 {
   "name": "liyield",
   "private": true,
-  "workspaces": ["packages/*", "apps/*"],
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
+    "dev": "concurrently \"npm run server:dev\" \"npm run web:dev\"",
     "server:dev": "npm run dev -w @liyield/server",
     "server:build": "npm run build -w @liyield/server",
     "web:dev": "npm run dev -w web",
     "web:build": "npm run build -w web"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
   }
 }
