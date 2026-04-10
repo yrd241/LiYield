@@ -24,6 +24,36 @@ The key rule is:
 - The keeper deploys pooled treasury capital.
 - The backend does not directly trade from user wallets.
 
+## Yield Derivatives Layer
+
+LiYield can be extended with a second layer on top of the ETF:
+
+- `liYIELD` remains the ETF share token and collateral asset.
+- A separate yield market can let users go long or short the ETF's future strategy yield.
+- In that model, users would post `liYIELD` as collateral and trade a forward yield view over a future time window such as 7D or 30D.
+
+This should be treated as a yield derivative product, not as the ETF itself:
+
+- The ETF price still represents `NAV / totalShares`.
+- The yield market represents expectations about future realized strategy return.
+- The two layers are linked through the same ETF, strategy, and realized yield data.
+
+Typical user use cases for this layer:
+
+- Speculate on whether the ETF's future yield will rise or fall.
+- Hedge an existing `liYIELD` position if the user expects strategy yield to weaken.
+- Add leverage to a yield view without selling the ETF spot position.
+- Run relative-value or arbitrage trades against other onchain yield markets.
+
+Typical user types:
+
+- Advanced DeFi users
+- Yield traders
+- Hedgers already holding the ETF
+- Relative-value and arbitrage traders
+
+This is generally not the first product for passive users who only want basket exposure. Those users are better served by simply holding `liYIELD`.
+
 ## System Roles
 
 - `apps/web`: subscription UI, index dashboard, and later deposit / redeem / borrow entrypoints.
