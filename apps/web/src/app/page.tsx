@@ -12,7 +12,7 @@ import { fetchIndex, type IndexWeightMode } from "../lib/api";
 import { formatPct, formatUsd } from "../lib/format";
 
 export default function Home() {
-  const [mode, setMode] = useState<IndexWeightMode>("tvl");
+  const [mode, setMode] = useState<IndexWeightMode>("strategy");
   const q = useQuery({
     queryKey: ["index", mode],
     queryFn: () => fetchIndex(mode),
@@ -40,14 +40,14 @@ export default function Home() {
             <div className="max-w-2xl">
               <div className="inline-flex items-center gap-2 rounded-full bg-white/5 px-3 py-1 text-xs text-white/70 ring-1 ring-white/10">
                 <Sparkles className="h-4 w-4" />
-                Powered by LI.FI Composer + DefiLlama yields
+                Powered by LI.FI Composer + Earn-target strategy
               </div>
               <h1 className="mt-4 text-3xl font-semibold tracking-tight text-white md:text-4xl">
                 LiYield Index Dashboard
               </h1>
               <p className="mt-2 text-white/60">
-                Explore the synthetic “DeFi ETF” basket, then mint <span className="text-white">liYIELD</span> and use
-                it as collateral to borrow or lever up.
+                Users subscribe by depositing into the LiYield vault, then a backend keeper routes treasury capital into
+                supported Earn targets via LI.FI Composer.
               </p>
             </div>
             <ModeToggle value={mode} onChange={setMode} />
@@ -68,19 +68,19 @@ export default function Home() {
 
           <section className="grid gap-4 md:grid-cols-3">
             <Card>
-              <CardTitle>Total TVL (sum of constituents)</CardTitle>
+              <CardTitle>Total Index NAV (synthetic)</CardTitle>
               <CardValue>{metrics ? formatUsd(metrics.total) : "—"}</CardValue>
               <div className="mt-3 text-xs text-white/50">Updated: {q.data?.computedAt ?? "—"}</div>
             </Card>
             <Card>
-              <CardTitle>Index APY (by weights)</CardTitle>
+              <CardTitle>Strategy APY (by weights)</CardTitle>
               <CardValue>{metrics ? formatPct(metrics.weightedApy) : "—"}</CardValue>
-              <div className="mt-3 text-xs text-white/50">Weights: {mode === "tvl" ? "TVL" : "Equal"}</div>
+              <div className="mt-3 text-xs text-white/50">Weights: {mode === "strategy" ? "Strategy" : "Equal"}</div>
             </Card>
             <Card>
               <CardTitle>Chains covered</CardTitle>
               <CardValue>{metrics ? metrics.uniqueChains : "—"}</CardValue>
-              <div className="mt-3 text-xs text-white/50">MVP uses allowlist in server config</div>
+              <div className="mt-3 text-xs text-white/50">Targets come from the Earn strategy catalog</div>
             </Card>
           </section>
 
@@ -94,7 +94,7 @@ export default function Home() {
               </div>
               <a
                 className="rounded-full bg-white/10 px-4 py-2 text-sm text-white/80 ring-1 ring-white/10 hover:bg-white/15"
-                href="http://localhost:8787/api/index"
+                href="http://localhost:8787/api/index?mode=strategy"
                 target="_blank"
                 rel="noreferrer"
               >
@@ -104,9 +104,9 @@ export default function Home() {
 
             <div className="mt-6 overflow-hidden rounded-2xl border border-white/10">
               <div className="grid grid-cols-12 bg-white/5 px-4 py-3 text-xs font-medium text-white/60">
-                <div className="col-span-4">Vault</div>
+                <div className="col-span-4">Target</div>
                 <div className="col-span-2">Chain</div>
-                <div className="col-span-2 text-right">TVL</div>
+                <div className="col-span-2 text-right">Allocation</div>
                 <div className="col-span-2 text-right">APY</div>
                 <div className="col-span-2 text-right">Weight</div>
               </div>
@@ -115,10 +115,10 @@ export default function Home() {
                   <div key={v.poolId} className="grid grid-cols-12 items-center px-4 py-4">
                     <div className="col-span-4">
                       <div className="text-sm font-semibold text-white">
-                        {v.project} <span className="text-white/60">{v.symbol}</span>
+                        {v.project} <span className="text-white/60">{v.market}</span>
                       </div>
                       <div className="mt-1 text-xs text-white/50 font-mono">
-                        {v.poolId.slice(0, 8)}…{v.poolId.slice(-6)}
+                        {v.toToken.slice(0, 8)}…{v.toToken.slice(-6)}
                       </div>
                     </div>
                     <div className="col-span-2 text-sm text-white/70">{v.chain}</div>
@@ -135,7 +135,7 @@ export default function Home() {
                 ))}
                 {!q.isLoading && (q.data?.vaults?.length ?? 0) === 0 ? (
                   <div className="px-4 py-8 text-sm text-white/60">
-                    No pools matched your allowlist. Tune <span className="font-mono">packages/server/src/config.ts</span>.
+                    No Earn targets are configured. Tune <span className="font-mono">packages/server/src/config.ts</span>.
                   </div>
                 ) : null}
               </div>
@@ -145,16 +145,16 @@ export default function Home() {
           <section className="grid gap-4 md:grid-cols-2">
             <Card className="relative overflow-hidden">
               <div className="absolute -right-10 -top-10 h-40 w-40 rounded-full bg-violet-500/30 blur-3xl" />
-              <div className="text-lg font-semibold text-white">Buy liYIELD</div>
+              <div className="text-lg font-semibold text-white">Deposit Into LiYield</div>
               <div className="mt-2 text-sm text-white/60">
-                Next step: wire LI.FI <span className="font-mono">/v1/quote</span> to deposit into each vault receipt token
-                (`toToken`). UI placeholders are ready.
+                User flow: deposit into the vault and mint shares. Keeper flow: read investable treasury, split by
+                strategy weights, then request LI.FI <span className="font-mono">/v1/quote</span> per Earn target.
               </div>
               <button
                 type="button"
                 className="mt-5 w-full rounded-2xl bg-gradient-to-r from-violet-500 via-fuchsia-500 to-sky-400 px-4 py-3 text-sm font-semibold text-white shadow-[0_14px_60px_rgba(124,58,237,0.25)] hover:opacity-95"
               >
-                Coming soon
+                Vault Deposit Soon
               </button>
             </Card>
             <Card className="relative overflow-hidden">
@@ -174,7 +174,7 @@ export default function Home() {
         </div>
       </main>
       <footer className="mx-auto max-w-6xl px-4 pb-10 pt-2 text-xs text-white/40">
-        Prototype UI — on-chain execution & LI.FI routes are the next integration step.
+        Prototype UI — users deposit into the vault first; keeper allocation and on-chain execution are the next integration steps.
       </footer>
     </div>
   );

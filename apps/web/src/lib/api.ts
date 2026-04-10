@@ -1,15 +1,23 @@
 import { env } from "./env";
 
-export type IndexWeightMode = "tvl" | "equal";
+export type IndexWeightMode = "strategy" | "equal";
 
 export type WeightedVault = {
+  targetId: string;
   poolId: string;
   chain: string;
+  chainId: number;
   project: string;
+  market: string;
   symbol: string;
+  toToken: string;
+  category: string;
   tvlUsd: number;
   apy: number;
   weightBps: number;
+  priceUsd: number | null;
+  composerReady: boolean;
+  thesis: string;
 };
 
 export type IndexSnapshot = {
@@ -26,4 +34,3 @@ export async function fetchIndex(mode: IndexWeightMode): Promise<IndexSnapshot> 
   if (!res.ok) throw new Error(`API ${res.status}`);
   return (await res.json()) as IndexSnapshot;
 }
-

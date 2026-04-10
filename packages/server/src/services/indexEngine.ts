@@ -1,85 +1,80 @@
-import { defaultIndexAllowlist } from "../config.js";
-import type { DefillamaYieldPool, IndexSnapshot, IndexWeightMode, WeightedVault } from "../types.js";
-import { fetchAllYields } from "./defillama.js";
+import { defaultEarnTargets, serverConfig } from "../config.js";
+import type { EarnTargetConfig, IndexSnapshot, IndexWeightMode, LifiToken, WeightedVault } from "../types.js";
+import { fetchLifiToken } from "./lifi.js";
 
-function normalizeProject(p: string): string {
-  return p.toLowerCase().replace(/\s+/g, "-");
-}
-
-export function filterPoolsForIndex(
-  pools: DefillamaYieldPool[],
-  allow = defaultIndexAllowlist
-): DefillamaYieldPool[] {
-  const projects = new Set(allow.projects.map(normalizeProject));
-  const chains = new Set(allow.chains.map((c) => c.toLowerCase()));
-
-  const anyProject = allow.projects.length === 0;
-  const anyChain = allow.chains.length === 0;
-
-  return pools.filter((p) => {
-    if (p.tvlUsd < allow.minTvlUsd) return false;
-    if (!anyChain && !chains.has(p.chain.toLowerCase())) return false;
-    if (!anyProject && !projects.has(normalizeProject(p.project))) return false;
-    return true;
-  });
-}
-
-export function applyWeights(
-  pools: DefillamaYieldPool[],
-  mode: IndexWeightMode
-): WeightedVault[] {
-  if (pools.length === 0) return [];
-
-  const sorted = [...pools].sort((a, b) => b.tvlUsd - a.tvlUsd);
-
-  if (mode === "equal") {
-    const w = Math.floor(10_000 / sorted.length);
-    const remainder = 10_000 - w * sorted.length;
-    return sorted.map((p, i) => ({
-      poolId: p.pool,
-      chain: p.chain,
-      project: p.project,
-      symbol: p.symbol,
-      tvlUsd: p.tvlUsd,
-      apy: p.apy,
-      weightBps: w + (i < remainder ? 1 : 0),
-    }));
+function normalizeWeights(targets: readonly EarnTargetConfig[]): number[] {
+  const total = targets.reduce((sum, target) => sum + target.targetWeightBps, 0);
+  if (total <= 0) {
+    return targets.map(() => 0);
   }
 
-  const totalTvl = sorted.reduce((s, p) => s + p.tvlUsd, 0);
-  if (totalTvl <= 0) return [];
-
   let assigned = 0;
-  const out: WeightedVault[] = sorted.map((p, i) => {
-    const raw = (p.tvlUsd / totalTvl) * 10_000;
-    const bps = i === sorted.length - 1 ? 10_000 - assigned : Math.floor(raw);
-    assigned += bps;
-    return {
-      poolId: p.pool,
-      chain: p.chain,
-      project: p.project,
-      symbol: p.symbol,
-      tvlUsd: p.tvlUsd,
-      apy: p.apy,
-      weightBps: bps,
-    };
+  return targets.map((target, index) => {
+    const raw = Math.floor((target.targetWeightBps / total) * 10_000);
+    const weight = index === targets.length - 1 ? 10_000 - assigned : raw;
+    assigned += weight;
+    return weight;
   });
-  return out;
 }
 
-export async function buildIndexSnapshot(
-  cacheTtlMs: number,
-  mode: IndexWeightMode
-): Promise<IndexSnapshot> {
-  const all = await fetchAllYields(cacheTtlMs);
-  const filtered = filterPoolsForIndex(all).slice(0, defaultIndexAllowlist.maxPools);
-  const vaults = applyWeights(filtered, mode);
-  const totalTvlUsd = vaults.reduce((s, v) => s + v.tvlUsd, 0);
+export function applyWeights(targets: readonly EarnTargetConfig[], mode: IndexWeightMode): WeightedVault[] {
+  if (targets.length === 0) return [];
+
+  const weights =
+    mode === "equal"
+      ? targets.map((_, index) => {
+          const base = Math.floor(10_000 / targets.length);
+          const remainder = 10_000 - base * targets.length;
+          return base + (index < remainder ? 1 : 0);
+        })
+      : normalizeWeights(targets);
+
+  return targets.map((target, index) => ({
+    targetId: target.id,
+    poolId: target.id,
+    chain: target.chain,
+    chainId: target.chainId,
+    project: target.protocol,
+    market: target.market,
+    symbol: target.market,
+    toToken: target.toToken,
+    category: target.category,
+    tvlUsd: (serverConfig.strategyNavUsd * weights[index]) / 10_000,
+    apy: target.expectedApy,
+    weightBps: weights[index],
+    priceUsd: null,
+    composerReady: true,
+    thesis: target.thesis,
+  }));
+}
+
+function toUsd(value?: string): number | null {
+  if (!value) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function mergeTokenMeta(vault: WeightedVault, token: LifiToken | null): WeightedVault {
+  return {
+    ...vault,
+    symbol: token?.symbol ?? vault.symbol,
+    priceUsd: toUsd(token?.priceUSD),
+  };
+}
+
+export async function buildIndexSnapshot(cacheTtlMs: number, mode: IndexWeightMode): Promise<IndexSnapshot> {
+  const baseVaults = applyWeights(defaultEarnTargets, mode);
+  const enriched = await Promise.all(
+    baseVaults.map(async (vault) => {
+      const token = await fetchLifiToken(vault.chainId, vault.toToken, cacheTtlMs);
+      return mergeTokenMeta(vault, token);
+    })
+  );
 
   return {
     computedAt: new Date().toISOString(),
     mode,
-    totalTvlUsd,
-    vaults,
+    totalTvlUsd: enriched.reduce((sum, vault) => sum + vault.tvlUsd, 0),
+    vaults: enriched,
   };
 }

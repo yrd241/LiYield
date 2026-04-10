@@ -38,9 +38,9 @@ export function ModeToggle({
   return (
     <div className="flex items-center gap-2 rounded-full bg-white/5 p-1 ring-1 ring-white/10">
       <ModeButton
-        active={value === "tvl"}
-        label="TVL weighted"
-        onClick={() => onChange("tvl")}
+        active={value === "strategy"}
+        label="Strategy weighted"
+        onClick={() => onChange("strategy")}
       />
       <ModeButton
         active={value === "equal"}
@@ -50,4 +50,3 @@ export function ModeToggle({
     </div>
   );
 }
-

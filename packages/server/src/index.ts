@@ -3,13 +3,12 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { z } from "zod";
 
+import { buildAllocationPlan } from "./services/allocationPlan.js";
 import { serverConfig } from "./config.js";
 import { adminAuth } from "./middleware/adminAuth.js";
-import { fetchAllYields } from "./services/defillama.js";
 import { buildIndexSnapshot } from "./services/indexEngine.js";
 import { diffSnapshots } from "./services/rebalance.js";
 import { readLastSnapshot, writeSnapshot } from "./services/snapshotFile.js";
-import { chainNameToId } from "./services/chainIds.js";
 
 const app = new Hono();
 
@@ -32,20 +31,21 @@ app.get("/", (c) => {
 <p>API is running. Try:</p>
 <ul>
 <li><a href="/health">/health</a></li>
-<li><a href="/api/index">/api/index</a> — <code>?mode=tvl</code> or <code>equal</code></li>
-<li><a href="/api/lifi/hints">/api/lifi/hints</a></li>
-<li><a href="/api/yields/preview?limit=20">/api/yields/preview</a></li>
+<li><a href="/api/index">/api/index</a> — <code>?mode=strategy</code> or <code>equal</code></li>
+<li><a href="/api/earn/targets">/api/earn/targets</a></li>
+<li><code>POST /api/keeper/allocation-plan</code></li>
 </ul>
 </body></html>`);
   }
+
   return c.json({
     service: "liyield-server",
     docs: "Open in browser for HTML, or use the links below.",
     endpoints: {
       health: "/health",
-      index: "/api/index?mode=tvl",
-      lifiHints: "/api/lifi/hints",
-      yieldsPreview: "/api/yields/preview?limit=50",
+      index: "/api/index?mode=strategy",
+      earnTargets: "/api/earn/targets",
+      keeperAllocationPlan: "POST /api/keeper/allocation-plan",
     },
   });
 });
@@ -58,53 +58,41 @@ app.get("/health", (c) =>
   })
 );
 
-const modeSchema = z.enum(["tvl", "equal"]).optional().default("tvl");
+const modeSchema = z.enum(["strategy", "equal"]).optional().default("strategy");
 
 app.get("/api/index", async (c) => {
-  const mode = modeSchema.parse(c.req.query("mode") ?? "tvl");
-  const snap = await buildIndexSnapshot(serverConfig.yieldsCacheTtlMs, mode);
+  const mode = modeSchema.parse(c.req.query("mode") ?? "strategy");
+  const snap = await buildIndexSnapshot(serverConfig.lifiCacheTtlMs, mode);
   return c.json(snap);
 });
 
-/** Cached DefiLlama rows (large JSON — use sparingly). */
-app.get("/api/yields/preview", async (c) => {
-  const pools = await fetchAllYields(serverConfig.yieldsCacheTtlMs);
-  const limit = Math.min(Number(c.req.query("limit")) || 50, 500);
+app.get("/api/earn/targets", async (c) => {
+  const snap = await buildIndexSnapshot(serverConfig.lifiCacheTtlMs, "strategy");
   return c.json({
-    total: pools.length,
-    pools: pools.slice(0, limit),
+    computedAt: snap.computedAt,
+    targets: snap.vaults,
   });
 });
 
-app.get("/api/lifi/hints", async (c) => {
-  const snap = await buildIndexSnapshot(serverConfig.yieldsCacheTtlMs, "tvl");
-  const hints = snap.vaults.map((v) => {
-    const chainId = chainNameToId(v.chain);
-    return {
-      poolId: v.poolId,
-      chain: v.chain,
-      chainId: chainId ?? null,
-      project: v.project,
-      symbol: v.symbol,
-      weightBps: v.weightBps,
-      apy: v.apy,
-      lifiQuoteParams: chainId
-        ? {
-            toChain: chainId,
-            toToken: "<vault-share-token-address>",
-            note: "Set toToken to the vault receipt token for LI.FI Composer (GET /v1/quote).",
-          }
-        : null,
-    };
-  });
-  return c.json({
-    computedAt: snap.computedAt,
-    hints,
-  });
+const allocationPlanSchema = z.object({
+  treasuryChain: z.number().int().positive(),
+  treasuryToken: z.string().min(1),
+  investableAmount: z.string().regex(/^\d+$/),
+  treasuryAddress: z.string().min(1),
+  recipientAddress: z.string().min(1).optional(),
+  mode: z.enum(["strategy", "equal"]).optional(),
+  slippage: z.number().positive().max(1).optional(),
+});
+
+app.post("/api/keeper/allocation-plan", adminAuth, async (c) => {
+  const json = await c.req.json();
+  const input = allocationPlanSchema.parse(json);
+  const plan = await buildAllocationPlan(input);
+  return c.json(plan);
 });
 
 app.post("/api/admin/refresh", adminAuth, async (c) => {
-  const mode = modeSchema.parse(c.req.query("mode") ?? "tvl");
+  const mode = modeSchema.parse(c.req.query("mode") ?? "strategy");
   const snap = await buildIndexSnapshot(0, mode);
   await writeSnapshot(snap);
   return c.json({ saved: true, snapshot: snap });
@@ -117,9 +105,9 @@ app.get("/api/admin/snapshot", adminAuth, async (c) => {
 });
 
 app.get("/api/keeper/rebalance", adminAuth, async (c) => {
-  const mode = modeSchema.parse(c.req.query("mode") ?? "tvl");
+  const mode = modeSchema.parse(c.req.query("mode") ?? "strategy");
   const prev = await readLastSnapshot();
-  const next = await buildIndexSnapshot(serverConfig.yieldsCacheTtlMs, mode);
+  const next = await buildIndexSnapshot(serverConfig.lifiCacheTtlMs, mode);
   const diff = diffSnapshots(prev, next);
   return c.json({
     previousComputedAt: prev?.computedAt ?? null,
