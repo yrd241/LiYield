@@ -16,7 +16,7 @@ LiYield 采用的是“先入金到 vault，再由 keeper 统一执行”的 ETF
 7. Keeper 请求 LI.FI quote，并将 treasury 资金路由到入选的 Earn targets。
 8. ETF price 由 NAV 和总份额计算得出；后台定时刷新任务会持续记录价格点。
 9. 指数组成、目标权重和预估 APY 通过 server API 暴露给前端。
-10. 用户查看指数状态，并在后续把 `liYIELD` 作为抵押物接入借贷模块。
+10. 用户查看指数状态，并在后续把 `liYIELD` 作为抵押物接入 Yield Swap 市场。
 
 核心原则是：
 
@@ -24,19 +24,31 @@ LiYield 采用的是“先入金到 vault，再由 keeper 统一执行”的 ETF
 - Keeper 负责部署协议池中的统一资金。
 - 后端不会直接从用户钱包发起交易。
 
-## 收益率衍生品层
+## ETF Token + Yield Swap
 
-LiYield 可以在 ETF 之上继续扩展出第二层产品：
+LiYield 的第二层产品建议收敛成非常明确的结构：
 
-- `liYIELD` 仍然是 ETF 份额代币，同时也是可用的抵押资产。
-- 在此基础上，可以增加一个独立的收益率市场，让用户做多或做空该 ETF 的未来 strategy yield。
-- 在这种模型下，用户使用 `liYIELD` 作为抵押品，交易未来 7 天或 30 天这类时间窗口内的 forward yield 观点。
+- `liYIELD` 是 ETF 份额代币。
+- `liYIELD` 同时也是收益率衍生品市场中的抵押资产。
+- 这个衍生品市场采用 `Yield Swap`，而不是再做一个新的 ETF。
 
-这部分应该被视为“收益率衍生品”，而不是 ETF 本身：
+在这个模型里：
 
 - ETF price 仍然表示 `NAV / totalShares`
-- 收益率市场表示的是未来 realized strategy return 的预期
-- 两者通过同一个 ETF、同一套 strategy、以及同一组 realized yield 数据相关联
+- Yield Swap 交易的是未来某个时间窗口内的 realized strategy yield
+- 用户在 swap 中交易的不是 ETF 价格方向，而是未来收益率方向
+
+ETF 和 Yield Swap 通过同一套 strategy 与 realized return 数据相连接：
+
+- ETF 层：表示当前一篮子资产的净值
+- Yield Swap 层：表示未来收益率预期，并在到期时按 realized yield 结算
+
+Swap 的典型结构是：
+
+- 用户使用 `liYIELD` 作为抵押品
+- 用户进入一个 fixed-vs-floating 的收益率互换头寸
+- 做多收益率：收浮动 realized strategy yield，付固定利率
+- 做空收益率：付浮动 realized strategy yield，收固定利率
 
 这一层产品的典型用途包括：
 
@@ -52,13 +64,13 @@ LiYield 可以在 ETF 之上继续扩展出第二层产品：
 - 已持有 ETF 的对冲用户
 - 做相对价值和套利的交易者
 
-这通常不是面向纯被动用户的第一层产品。对于只想获得一篮子收益敞口的用户，直接持有 `liYIELD` 往往更合适。
+这通常不是面向纯被动用户的第一层产品。对于只想获得一篮子收益敞口的用户，直接持有 `liYIELD` 往往更合适；而更主动的用户可以在 Yield Swap 层表达收益率多空观点。
 
 ## 系统职责
 
-- `apps/web`: 申购入口、指数看板，以及后续的存入 / 赎回 / 借贷入口。
+- `apps/web`: 申购入口、指数看板，以及后续的存入 / 赎回 / Yield Swap 入口。
 - `packages/server`: ETF 注册表、策略目录、指数计算、价格记录、keeper 分配计划和再平衡辅助逻辑。
-- `packages/contracts`: `liYIELD` 份额逻辑和最小借贷模块。
+- `packages/contracts`: `liYIELD` ETF 份额逻辑，以及后续的 Yield Swap 层。
 
 ## Monorepo
 
@@ -100,14 +112,15 @@ echo 'NEXT_PUBLIC_API_BASE=http://localhost:8787' > .env.local
 页面路由：
 
 - `/` — 指数首页（`strategy / equal` 两种模式）
-- `/lending` — 借贷页 UI 骨架（下一步接真实合约调用）
+- `/yield-swap` — Yield Swap 页面骨架
+- `/lending` — 兼容旧入口，自动跳转到 `/yield-swap`
 
 前端最终应承担的职责：
 
 - 展示 ETF 成分、策略规则、预估 APY，以及 ETF price / 价格历史
 - 让用户存入 vault 并获得 `liYIELD`
 - 展示 treasury 资金是 idle、已部署还是等待 keeper 执行
-- 在借贷流程接通后，让用户用 `liYIELD` 做抵押
+- 让用户把 `liYIELD` 作为抵押物接入 Yield Swap 市场，做多或做空未来收益率
 
 ## 链下服务 (`packages/server`)
 
@@ -171,13 +184,13 @@ forge test
 当前包含：
 
 - `LiYieldVault.sol` — ERC-4626 vault，份额代币为 `liYIELD`
-- `LiYieldLending.sol` — 最小借贷合约（当前价格源 / 风控仍是占位实现）
+- `LiYieldLending.sol` — 当前仍是占位的抵押模块，后续更可能被专门的 Yield Swap 市场替代或扩展
 
 当前合约意图：
 
 - `LiYieldVault.sol` 是用户存入资金并获得 ETF 份额的入口
 - 底层 Earn target 的实际资金部署仍由 keeper 在链下编排
-- `LiYieldLending.sol` 是 `liYIELD` 的下游用途，不属于初始申购流程本身
+- 长期来看，`liYIELD` 的核心下游用途更偏向作为 Yield Swap 抵押物，而不是单纯的现货借贷
 
 ## 当前范围
 

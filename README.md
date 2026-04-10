@@ -16,7 +16,7 @@ LiYield is modeled as a vault-first ETF platform, where each ETF is backed by it
 7. The keeper requests LI.FI quotes and routes treasury funds into the selected Earn targets.
 8. ETF price is computed from NAV and total shares, and price points are recorded by the background refresh scheduler.
 9. Index composition, target weights, and projected APY are exposed to the frontend through the server API.
-10. Users track index state and, later, can use `liYIELD` as collateral in the lending module.
+10. Users track index state and, later, can use `liYIELD` as collateral in a Yield Swap market.
 
 The key rule is:
 
@@ -24,24 +24,36 @@ The key rule is:
 - The keeper deploys pooled treasury capital.
 - The backend does not directly trade from user wallets.
 
-## Yield Derivatives Layer
+## ETF Token + Yield Swap
 
-LiYield can be extended with a second layer on top of the ETF:
+LiYield's derivative layer is intended to follow a simple structure:
 
-- `liYIELD` remains the ETF share token and collateral asset.
-- A separate yield market can let users go long or short the ETF's future strategy yield.
-- In that model, users would post `liYIELD` as collateral and trade a forward yield view over a future time window such as 7D or 30D.
+- `liYIELD` is the ETF share token.
+- `liYIELD` is also the collateral asset posted into the yield derivatives market.
+- The derivative market is a `Yield Swap`, not a second ETF.
 
-This should be treated as a yield derivative product, not as the ETF itself:
+In this model:
 
 - The ETF price still represents `NAV / totalShares`.
-- The yield market represents expectations about future realized strategy return.
-- The two layers are linked through the same ETF, strategy, and realized yield data.
+- The Yield Swap represents a view on future realized strategy yield over a defined window such as 7D or 30D.
+- Users do not trade ETF price direction in the swap; they trade future yield direction.
 
-Typical user use cases for this layer:
+Conceptually, the Yield Swap is linked to the ETF through the same underlying strategy and realized return series:
 
-- Speculate on whether the ETF's future yield will rise or fall.
-- Hedge an existing `liYIELD` position if the user expects strategy yield to weaken.
+- ETF layer: current basket value
+- Yield Swap layer: future yield expectation and later settlement against realized yield
+
+Typical structure of the swap:
+
+- A user posts `liYIELD` as collateral.
+- The user enters a fixed-vs-floating yield position.
+- Long yield: receive floating realized strategy yield, pay fixed rate.
+- Short yield: pay floating realized strategy yield, receive fixed rate.
+
+Typical user use cases:
+
+- Speculate that the ETF's future yield will increase or decrease.
+- Hedge an existing `liYIELD` holding against weaker future strategy yield.
 - Add leverage to a yield view without selling the ETF spot position.
 - Run relative-value or arbitrage trades against other onchain yield markets.
 
@@ -52,13 +64,13 @@ Typical user types:
 - Hedgers already holding the ETF
 - Relative-value and arbitrage traders
 
-This is generally not the first product for passive users who only want basket exposure. Those users are better served by simply holding `liYIELD`.
+This is generally not the first product for passive users who only want basket exposure. Those users are better served by simply holding `liYIELD`, while active users can use the Yield Swap layer for long/short yield views.
 
 ## System Roles
 
-- `apps/web`: subscription UI, index dashboard, and later deposit / redeem / borrow entrypoints.
+- `apps/web`: subscription UI, index dashboard, and later deposit / redeem / Yield Swap entrypoints.
 - `packages/server`: ETF registry, strategy catalog, index computation, price tracking, keeper allocation planning, and rebalance helpers.
-- `packages/contracts`: vault shares (`liYIELD`) plus the minimal lending module.
+- `packages/contracts`: ETF vault shares (`liYIELD`) plus the future Yield Swap layer.
 
 ## Monorepo
 
@@ -100,14 +112,15 @@ echo 'NEXT_PUBLIC_API_BASE=http://localhost:8787' > .env.local
 Routes:
 
 - `/` — index dashboard (strategy / equal weight toggle)
-- `/lending` — lending UI shell (next: wire contract calls)
+- `/yield-swap` — Yield Swap UI shell
+- `/lending` — compatibility redirect to `/yield-swap`
 
 What the UI should eventually do:
 
 - Show ETF composition, strategy rules, projected APY, and ETF price / price history.
 - Let users deposit into the vault and receive `liYIELD`.
 - Show whether treasury capital is idle, deployed, or pending keeper execution.
-- Let users use `liYIELD` as collateral once the lending flow is wired.
+- Let users post `liYIELD` into the Yield Swap market for long/short yield exposure.
 
 ## Chain-off server (`packages/server`)
 
@@ -165,13 +178,13 @@ forge test
 Includes:
 
 - `LiYieldVault.sol` — ERC-4626 vault; share token is `liYIELD`
-- `LiYieldLending.sol` — minimal collateralized lending (placeholder price/oracle)
+- `LiYieldLending.sol` — placeholder collateral module today; likely to be replaced or extended by a dedicated Yield Swap market
 
 Current contract intent:
 
 - `LiYieldVault.sol` is the place users deposit capital and receive ETF shares.
 - Treasury deployment into underlying Earn targets is still orchestrated off-chain by the keeper.
-- `LiYieldLending.sol` is downstream utility for `liYIELD`, not part of initial subscription execution.
+- The long-term downstream utility is `liYIELD` as collateral in a Yield Swap market, not simple spot borrowing alone.
 
 ## Current Scope
 

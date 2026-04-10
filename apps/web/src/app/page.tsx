@@ -173,15 +173,15 @@ export default function Home() {
             </Card>
             <Card className="relative overflow-hidden">
               <div className="absolute -left-10 -bottom-10 h-40 w-40 rounded-full bg-sky-500/25 blur-3xl" />
-              <div className="text-lg font-semibold text-white">Use liYIELD as collateral</div>
+              <div className="text-lg font-semibold text-white">Trade Yield With liYIELD</div>
               <div className="mt-2 text-sm text-white/60">
-                Deposit your liToken into the lending module to borrow stablecoins, or loop for leverage.
+                Post your ETF shares as collateral and take a long or short view on future realized strategy yield.
               </div>
               <a
-                href="/lending"
+                href="/yield-swap"
                 className="mt-5 inline-flex w-full items-center justify-center rounded-2xl bg-white/10 px-4 py-3 text-sm font-semibold text-white ring-1 ring-white/10 hover:bg-white/15"
               >
-                Open Lending
+                Open Yield Swap
               </a>
             </Card>
           </section>

@@ -30,7 +30,7 @@ export function TopNav() {
           </Link>
           <nav className="hidden items-center gap-1 md:flex">
             <NavLink href="/">Dashboard</NavLink>
-            <NavLink href="/lending">Lending</NavLink>
+            <NavLink href="/yield-swap">Yield Swap</NavLink>
           </nav>
         </div>
         <div className="flex items-center gap-3">
@@ -43,4 +43,3 @@ export function TopNav() {
     </header>
   );
 }
-
