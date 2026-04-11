@@ -297,6 +297,38 @@ flowchart TD
 - 数据流：server 计算 ETF 成分、目标权重、价格与历史曲线，再把这些状态提供给前端。
 - 衍生品流：用户可以把 `liYIELD` 抵押到 `YieldSwapMarket`，并按 `SettlementIndex` 发布的 realized yield 结算收益率多空仓位。
 
+### Vault / Keeper / Oracle 交互图
+
+```mermaid
+flowchart TD
+    U[用户] -->|存入资产| V[LiYieldVault]
+    V -->|铸造份额| L[liYIELD]
+
+    V -->|idle assets 和 treasury 余额| K[Keeper]
+    K -->|读取策略与 allocation plan| S[Server]
+    S -->|返回入选目标与权重| K
+
+    K -->|部署 target position| V
+    V -->|转出 treasury 资金| E[Keeper Executor]
+    E -->|跨链路由并存入| T[Earn Targets]
+
+    T -->|仓位余额和 usd 价值| O[Oracle]
+    O -->|lifi earn portfolio 输入| S
+
+    O -->|上报 position 或 target 价值| V
+    V -->|更新 deployed assets 和 nav 基础| S
+
+    O -->|发布 settlement rate| SI[SettlementIndex]
+    SI -->|结算基准| Y[YieldSwapMarket]
+```
+
+可以拆成四段理解：
+
+- 资金部署：`Keeper` 读取 vault 的 idle assets，从 `Server` 获取 strategy 结果，再调用 `LiYieldVault.deployToTargetWithPosition`。
+- 仓位执行：vault 把 treasury 资金转给白名单 keeper executor，由 executor 完成链下 / 跨链的 LI.FI 路由并进入 Earn targets。
+- 估值上报：`Oracle` 读取底层 portfolio 状态，映射回 vault managed positions，然后按 position 或 target 维度把价值上报给 vault。
+- 结算发布：`Oracle` 计算某个 term 的 realized yield，并写入 `SettlementIndex`，后续由 `YieldSwapMarket` 消费。
+
 ### 模块拆解
 
 `apps/web`

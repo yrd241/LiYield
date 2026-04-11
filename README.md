@@ -297,6 +297,38 @@ The system has three distinct flows that run in parallel:
 - Data flow: the server computes ETF composition, target weights, price, and history, then serves that state to the web app.
 - Derivatives flow: users can post `liYIELD` into `YieldSwapMarket`, where positions settle against realized yield published by `SettlementIndex`.
 
+### Vault / Keeper / Oracle Interaction
+
+```mermaid
+flowchart TD
+    U[User] -->|deposit asset| V[LiYieldVault]
+    V -->|mint shares| L[liYIELD]
+
+    V -->|idle assets and treasury balance| K[Keeper]
+    K -->|read strategy and allocation plan| S[Server]
+    S -->|selected targets and target weights| K
+
+    K -->|deploy target position| V
+    V -->|transfer treasury funds| E[Keeper Executor]
+    E -->|cross chain route and deposit| T[Earn Targets]
+
+    T -->|positions balances and usd values| O[Oracle]
+    O -->|lifi earn portfolio input| S
+
+    O -->|report position value or target value| V
+    V -->|update deployed assets and nav basis| S
+
+    O -->|publish settlement rate| SI[SettlementIndex]
+    SI -->|settlement reference| Y[YieldSwapMarket]
+```
+
+Interaction split:
+
+- Fund deployment: `Keeper` reads vault idle assets, gets strategy output from the server, then calls `LiYieldVault.deployToTargetWithPosition`.
+- Position execution: the vault transfers treasury funds to the approved keeper executor, which completes the off-chain / cross-chain LI.FI route into Earn targets.
+- Valuation: `Oracle` reads portfolio state, maps it back to vault managed positions, then reports position-level or target-level value to the vault.
+- Settlement: `Oracle` computes realized yield for a term and publishes it into `SettlementIndex`, which is then consumed by `YieldSwapMarket`.
+
 ### Module Breakdown
 
 `apps/web`
