@@ -251,6 +251,48 @@ test("POST /api/oracle/auto-valuation runs the LI.FI-backed oracle valuation cyc
   assert.deepEqual(body.report.targets, [{ targetId: "morpho", value: "100" }]);
 });
 
+test("POST /api/oracle/market-state computes and publishes mark rate plus collateral USD price", async () => {
+  const stores = await tempStorePaths();
+  const res = await createApp({
+    ...stores,
+    marketOracleRunner: async () => ({
+      update: {
+        computedAt: "2026-04-11T00:00:00.000Z",
+        etfId: "liyield-core",
+        termId: "TERM-7D-002",
+        collateralPriceUsd: 1.25,
+        collateralPriceUsdAtomic: "1250000000000000000",
+        markRateBps: 680,
+        markRateSource: "weighted-selected-apy7d",
+        collateralPriceSource: "index-price",
+      },
+      published: [
+        { kind: "markRate", status: "published", txHash: "0xmark" },
+        { kind: "collateralPrice", status: "published", txHash: "0xprice" },
+      ],
+    }),
+  }).request("/api/oracle/market-state", {
+    method: "POST",
+    body: JSON.stringify({
+      etfId: "liyield-core",
+      publish: true,
+    }),
+  });
+
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as {
+    update: { termId: string; markRateBps: number; collateralPriceUsd: number };
+    published: Array<{ kind: string; status: string }>;
+  };
+  assert.equal(body.update.termId, "TERM-7D-002");
+  assert.equal(body.update.markRateBps, 680);
+  assert.equal(body.update.collateralPriceUsd, 1.25);
+  assert.deepEqual(body.published, [
+    { kind: "markRate", status: "published", txHash: "0xmark" },
+    { kind: "collateralPrice", status: "published", txHash: "0xprice" },
+  ]);
+});
+
 test("POST /api/oracle/settlement-from-valuations derives settlement from stored valuation history", async () => {
   const stores = await tempStorePaths();
   const res = await createApp({

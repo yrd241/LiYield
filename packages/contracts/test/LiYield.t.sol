@@ -417,6 +417,14 @@ contract LiYieldTest is Test {
         vm.prank(alice);
         market.setRiskParameters(1_600, 500, 5_000);
 
+        vm.expectRevert();
+        vm.prank(alice);
+        market.setOracleHeartbeat(2 hours);
+
+        vm.expectRevert();
+        vm.prank(alice);
+        market.updateCollateralPriceUsd(1e18);
+
         vm.startPrank(alice);
         vault.approve(address(market), type(uint256).max);
         vm.expectRevert();
@@ -440,6 +448,9 @@ contract LiYieldTest is Test {
         vm.prank(alice);
         market.updateMarkRate(nextTerm, 625);
 
+        vm.prank(alice);
+        market.updateCollateralPriceUsd(1.1e18);
+
         vm.expectRevert();
         vm.prank(bob);
         market.updateMarkRate(nextTerm, 650);
@@ -448,6 +459,7 @@ contract LiYieldTest is Test {
         assertTrue(isConfigured);
         assertTrue(hasMarkRate);
         assertEq(markRateBps, 625);
+        assertEq(market.collateralPriceUsd(), 1.1e18);
     }
 
     function test_riskManagerCanSetFeeParameters() public {
@@ -785,6 +797,46 @@ contract LiYieldTest is Test {
         assertEq(equity, 1383e15);
         assertEq(marginRatioBps, 1383);
         assertTrue(isLiquidatable);
+    }
+
+    function test_getAccountHealthReturnsUsdEquity() public {
+        vm.startPrank(alice);
+        vault.approve(address(market), type(uint256).max);
+        market.depositCollateral(2e18);
+        uint256 quotedRateBps = market.quoteFixedRateBps(termId, YieldSwapMarket.Side.LongYield, 10e18);
+        market.openLongYield(termId, 2e18, 10e18, quotedRateBps);
+        vm.stopPrank();
+
+        vm.startPrank(owner);
+        market.updateCollateralPriceUsd(2e18);
+        market.updateMarkRate(termId, 1200);
+        vm.stopPrank();
+
+        (int256 equity, uint256 marginRatioBps, bool isLiquidatable) =
+            market.getAccountHealth(alice, termId);
+
+        assertEq(equity, 2766e15);
+        assertEq(marginRatioBps, 1383);
+        assertTrue(isLiquidatable);
+    }
+
+    function test_getAccountHealthRevertsWhenOracleDataIsStale() public {
+        vm.startPrank(alice);
+        vault.approve(address(market), type(uint256).max);
+        market.depositCollateral(2e18);
+        uint256 quotedRateBps = market.quoteFixedRateBps(termId, YieldSwapMarket.Side.LongYield, 10e18);
+        market.openLongYield(termId, 2e18, 10e18, quotedRateBps);
+        vm.stopPrank();
+
+        vm.startPrank(owner);
+        market.updateCollateralPriceUsd(1e18);
+        market.updateMarkRate(termId, 1200);
+        vm.stopPrank();
+
+        vm.warp(block.timestamp + 1 hours + 1);
+
+        vm.expectRevert(YieldSwapMarket.OracleDataStale.selector);
+        market.getAccountHealth(alice, termId);
     }
 
     function test_liquidatePositionPartial() public {

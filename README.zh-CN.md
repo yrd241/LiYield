@@ -154,20 +154,22 @@ flowchart TD
 - `notional`：用户交易的名义敞口
 - `notional / collateral` 越高，实际杠杆越高，离清算越近
 
-生产环境里，健康度不能只等到最终结算时才看，而应基于当前盯市 PnL：
+当前合约里的健康度已经改成按美元口径计算，而不是直接按 `liYIELD` 数量计算：
 
-- `equity = collateralValue + unrealizedPnL`
-- `marginRatio = equity / notional`
+- `collateralValueUsd = collateralBalance * etfPriceUsd`
+- `unrealizedPnLUsd = unrealizedPnLAssets * etfPriceUsd`
+- `equityUsd = collateralValueUsd + unrealizedPnLUsd`
+- `marginRatio = equityUsd / notionalUsd`
 - 当 `marginRatio < maintenanceMarginRatio` 时进入可清算状态
 
-这里的 `unrealizedPnL` 应该使用当前 term 的 mark rate 来计算，而不是等最终 settlement：
+这里的 `unrealizedPnL` 使用当前 term 的 mark rate 来计算，而不是等最终 settlement：
 
 - 做多收益率时，如果当前固定利率市场继续上行，旧多头会先承受浮亏
 - 做空收益率时，如果当前固定利率市场继续下行，旧空头会先承受浮亏
 
 ### 清算设计
 
-当前合约还没有实现清算入口，但目标设计建议如下：
+当前合约已经实现了基于 mark rate 的 partial liquidation，实际流程如下：
 
 1. 风控 watcher 结合以下数据计算账户健康度：
    - 抵押的 `liYIELD` 数量及其当前价值
@@ -189,6 +191,38 @@ flowchart TD
 - 清算手续费以 `liYIELD` 计提
 - 剩余坏账进入 insurance bucket
 - 当 settlement liquidity 过低时，禁止继续开新仓
+
+### 清算流程图
+
+```mermaid
+flowchart TD
+    LQ[清算者] -->|调用 liquidatePosition| YM[YieldSwapMarket.sol]
+    YM -->|读取 markRate 和账户状态| AH[getAccountHealth]
+    AH -->|账户健康| R1[回退]
+    AH -->|可清算| LS[确定本次 closeNotional]
+
+    LS --> PNL[实现盯市 PnL]
+    PNL -->|账户盈利| PF[先由 LP 再由 reserve 再由 insurance 支付]
+    PNL -->|账户亏损| LF[先扣交易者抵押物]
+    LF --> WF[亏损回流 LP 或 reserve]
+
+    PNL --> PEN[收取 liquidation penalty]
+    PEN --> LR[清算者奖励]
+    PEN --> IF[补充 insurance fund]
+
+    PEN --> UPD[解锁部分抵押并缩减仓位]
+    UPD --> OI[更新 term open interest]
+    OI --> DONE[触发 PositionLiquidated 事件]
+```
+
+当前合约里的清算行为可以概括为：
+
+- `getAccountHealth` 用当前 `markRateBps`、账户抵押余额和总 notional 计算健康度，并判断是否进入可清算状态。
+- `liquidatePosition` 只允许部分清算，单次最多受 `maxLiquidationPortionBps` 限制。
+- 合约先实现被清掉那部分仓位的盯市 PnL，再对对应 collateral slice 收取清算罚金。
+- 清算罚金按 50/50 分给 liquidator 奖励和 insurance fund。
+- 交易者亏损和交易费会优先回流 LP 流动性；如果当前没有 LP 资金，则回流协议 reserve。
+- 如果清算时账户亏损超过剩余抵押，insurance 会先承接 shortfall，再把覆盖金额转入 settlement reserve。
 
 ### 清算规格
 
@@ -249,6 +283,11 @@ Risk watcher 应持续发布或校验这些风险输入：
 - 每个活跃 term 的 forward/mark rate
 - long/short open interest 失衡情况
 - settlement liquidity 利用率
+
+当前市场设计的运行约束是：
+
+- ETF 抵押物美元价格和 term `markRate` 都应至少每小时更新一次。
+- 如果抵押物 USD price 或 term mark rate 超过配置 heartbeat 仍未更新，`getAccountHealth`、清算和提前减仓/平仓都会因为 oracle 数据过期而回退。
 
 建议在前端暴露这些风险指标：
 
@@ -460,6 +499,7 @@ cd packages/server && npm install && npm run dev
 - `POST /api/keeper/reconcile-runs` — 轮询 LI.FI 路由状态，完成 exit run 的链上 divestment 记账
 - `POST /api/oracle/valuation-report` — 汇总 position value，生成 target NAV 报告，可通过 publisher 上报 vault
 - `POST /api/oracle/auto-valuation` — 读取配置好的 oracle owner 的 LI.FI Earn portfolio positions，映射到 vault managed positions，并可选上链发布
+- `POST /api/oracle/market-state` — 计算当前 active term 的 `markRateBps` 和 ETF 抵押物 USD price，并可选发布到 `YieldSwapMarket`
 - `POST /api/oracle/settlement-report` — 根据起止 NAV 和净流入计算 realized yield，可通过 publisher 写入 `SettlementIndex`
 - `POST /api/oracle/settlement-from-valuations` — 基于两份已保存的 valuation report 直接生成 settlement，并可选上链发布
 - `GET /api/oracle/valuation-reports` — 查询已保存的 valuation reports
@@ -483,6 +523,7 @@ cd packages/server && npm install && npm run dev
 - `LIYIELD_ORACLE_PORTFOLIO_OWNER`：oracle 估值读取的 LI.FI Earn portfolio 所属地址
 - `LIYIELD_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_ORACLE_SCHEDULER_INTERVAL_MS` / `LIYIELD_ORACLE_SCHEDULER_INITIAL_DELAY_MS`：用于控制后台 oracle valuation 任务
 - `LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED` / `LIYIELD_ORACLE_PUBLISH_MODE`：控制 oracle 自动估值时是否同步上链，以及按 position 还是 target 维度发布
+- `LIYIELD_MARKET_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_MARKET_ORACLE_SCHEDULER_INTERVAL_MS` / `LIYIELD_MARKET_ORACLE_SCHEDULER_INITIAL_DELAY_MS` / `LIYIELD_MARKET_ORACLE_AUTO_PUBLISH_ENABLED`：用于控制每小时发布 `markRate` 和 ETF 抵押物 USD price 的 market oracle 任务
 - `LIYIELD_RPC_URL` 或 `LIYIELD_RPC_URL_<chainId>`：keeper 使用的 RPC URL
 
 当前默认 strategy：
@@ -520,6 +561,7 @@ cd packages/server && npm install && npm run dev
 - 支持使用 LI.FI Earn portfolio positions 作为估值输入源，并按 target token + chain 映射到 vault managed positions
 - 支持真实链上 publisher：可调用 `LiYieldVault.reportPositionValue`、`LiYieldVault.reportTargetValue` 和 `SettlementIndex.setSettlement`
 - 支持自动 scheduler：可按固定周期生成 valuation report，并可选自动上链发布
+- 支持独立 market oracle scheduler：可按 1 小时周期计算 active term 的 `markRateBps` 和 ETF 抵押物 USD price，并可选自动上链发布到 `YieldSwapMarket`
 - 支持基于历史 valuation report 直接生成 settlement report，也可通过 `POST /api/oracle/settlement-from-valuations` 手动触发
 - 当前 report 持久化仍然是本地 JSON，生产环境应替换为数据库，并补签名、quorum 和 dispute 机制
 
@@ -529,6 +571,7 @@ Server 的职责：
 - 将策略规则转换成前端可消费的 ETF 快照
 - 通过 LI.FI Earn Data API 获取 vault APY、TVL、LP token price、transactional capability 和 portfolio positions
 - 基于 NAV 和总份额计算并暴露 ETF price
+- 为 `YieldSwapMarket` 计算并发布每小时的 `markRateBps` 和 ETF collateral USD price
 - 在定时刷新时记录 ETF 价格历史
 - 基于 treasury 余额生成 keeper 执行计划
 - 执行 keeper dry-run / on-chain 状态机，记录 `pending/dry_run/running/succeeded/failed/skipped`

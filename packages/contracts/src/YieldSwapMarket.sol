@@ -65,6 +65,8 @@ contract YieldSwapMarket is AccessControl {
     error InsufficientLiquidityShares();
     error LiquidityWithdrawalLocked();
     error LiquidityWithdrawalCooldownActive();
+    error OracleDataStale();
+    error InvalidOracleValue();
 
     IERC20 public immutable liToken;
     SettlementIndex public immutable settlementIndex;
@@ -83,6 +85,9 @@ contract YieldSwapMarket is AccessControl {
     uint256 public openPositionFeeBps;
     uint256 public closePositionFeeBps;
     uint256 public liquidityWithdrawalCooldown;
+    uint256 public collateralPriceUsd = 1e18;
+    uint256 public collateralPriceUpdatedAt;
+    uint256 public oracleHeartbeat = 1 hours;
 
     mapping(uint256 positionId => Position position) public positions;
     mapping(address user => uint256 amount) public collateralBalance;
@@ -90,6 +95,7 @@ contract YieldSwapMarket is AccessControl {
     mapping(address user => uint256 amount) public liquidityShares;
     mapping(address user => uint256 timestamp) public lastLiquidityDepositAt;
     mapping(bytes32 termId => TermMarket market) public termMarkets;
+    mapping(bytes32 termId => uint256 timestamp) public termMarkRateUpdatedAt;
     mapping(address user => mapping(bytes32 termId => uint256[] positionIds)) private userTermPositionIds;
 
     event CollateralDeposited(address indexed user, uint256 amount);
@@ -115,6 +121,8 @@ contract YieldSwapMarket is AccessControl {
         uint256 closePositionFeeBps,
         uint256 liquidityWithdrawalCooldown
     );
+    event CollateralPriceUpdated(uint256 priceUsd, uint256 updatedAt);
+    event OracleHeartbeatUpdated(uint256 oracleHeartbeat);
     event PositionOpened(
         uint256 indexed positionId,
         address indexed user,
@@ -161,6 +169,7 @@ contract YieldSwapMarket is AccessControl {
         _grantRole(RISK_MANAGER_ROLE, initialAdmin);
         _grantRole(TERM_MANAGER_ROLE, initialAdmin);
         _grantRole(MARK_RATE_ORACLE_ROLE, initialAdmin);
+        collateralPriceUpdatedAt = block.timestamp;
     }
 
     function availableCollateral(address user) public view returns (uint256) {
@@ -289,6 +298,14 @@ contract YieldSwapMarket is AccessControl {
         );
     }
 
+    function setOracleHeartbeat(uint256 oracleHeartbeat_) external onlyRole(RISK_MANAGER_ROLE) {
+        if (oracleHeartbeat_ == 0) {
+            revert InvalidOracleValue();
+        }
+        oracleHeartbeat = oracleHeartbeat_;
+        emit OracleHeartbeatUpdated(oracleHeartbeat_);
+    }
+
     function configureTerm(
         bytes32 termId,
         uint256 baseRateBps,
@@ -314,8 +331,18 @@ contract YieldSwapMarket is AccessControl {
 
         termMarket.markRateBps = markRateBps;
         termMarket.hasMarkRate = true;
+        termMarkRateUpdatedAt[termId] = block.timestamp;
 
         emit MarkRateUpdated(termId, markRateBps);
+    }
+
+    function updateCollateralPriceUsd(uint256 collateralPriceUsd_) external onlyRole(MARK_RATE_ORACLE_ROLE) {
+        if (collateralPriceUsd_ == 0) {
+            revert InvalidOracleValue();
+        }
+        collateralPriceUsd = collateralPriceUsd_;
+        collateralPriceUpdatedAt = block.timestamp;
+        emit CollateralPriceUpdated(collateralPriceUsd_, block.timestamp);
     }
 
     function reducePosition(uint256 positionId, uint256 closeNotional) external {
@@ -369,6 +396,7 @@ contract YieldSwapMarket is AccessControl {
         if (!termMarket.hasMarkRate) {
             revert MarkRateNotAvailable();
         }
+        _requireFreshOracleData(termId);
 
         uint256[] storage positionIds = userTermPositionIds[user][termId];
         uint256 totalNotional;
@@ -384,16 +412,21 @@ contract YieldSwapMarket is AccessControl {
             unrealizedPnl += _getMarkedPnl(position, termMarket.markRateBps);
         }
 
-        equity = int256(collateralBalance[user]) + unrealizedPnl;
+        uint256 priceUsd = collateralPriceUsd;
+        uint256 collateralValueUsd = (collateralBalance[user] * priceUsd) / 1e18;
+        int256 unrealizedPnlUsd = (unrealizedPnl * int256(priceUsd)) / 1e18;
+
+        equity = int256(collateralValueUsd) + unrealizedPnlUsd;
         if (totalNotional == 0) {
             return (equity, 0, false);
         }
 
+        uint256 totalNotionalUsd = (totalNotional * priceUsd) / 1e18;
         if (equity <= 0) {
             return (equity, 0, true);
         }
 
-        marginRatioBps = (uint256(equity) * BPS) / totalNotional;
+        marginRatioBps = (uint256(equity) * BPS) / totalNotionalUsd;
         isLiquidatable = marginRatioBps < maintenanceMarginBps;
     }
 
@@ -723,6 +756,7 @@ contract YieldSwapMarket is AccessControl {
         if (!termMarket.hasMarkRate) {
             revert MarkRateNotAvailable();
         }
+        _requireFreshOracleData(position.termId);
 
         uint256 markRateBps = termMarket.markRateBps;
         uint256 collateralShare = (position.collateralAmount * closeNotional) / position.notional;
@@ -778,5 +812,15 @@ contract YieldSwapMarket is AccessControl {
 
     function _isTermMatured(TermMarket storage termMarket) internal view returns (bool) {
         return termMarket.maturityTimestamp != 0 && block.timestamp >= termMarket.maturityTimestamp;
+    }
+
+    function _requireFreshOracleData(bytes32 termId) internal view {
+        uint256 heartbeat = oracleHeartbeat;
+        if (block.timestamp > collateralPriceUpdatedAt + heartbeat) {
+            revert OracleDataStale();
+        }
+        if (block.timestamp > termMarkRateUpdatedAt[termId] + heartbeat) {
+            revert OracleDataStale();
+        }
     }
 }

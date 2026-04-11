@@ -54,6 +54,7 @@ npm run typecheck -w @liyield/server
 | `rebalancePlanner` | `packages/server/src/keeper/rebalancePlanner.ts` | 把 snapshot diff 转换成 keeper 可执行任务：`exit`、`enter`、`rebalance` | Node 单元测试、场景测试 |
 | `keeperExecution` | `packages/server/src/keeper/execution.ts`、`orchestrator.ts`、`reconcile.ts`、`onchain.ts`、`runStore.ts`、`lock.ts`、`service.ts` | 把 allocation plan / rebalance diff 转换成 keeper 执行状态机，支持 dry-run、vault position 注册、LI.FI route 执行、exit reconciliation、自动调仓、执行锁和本地 run 存储 | Node 单元测试、场景测试；链上 adapter 已实现，默认测试使用 mock |
 | `oracleReporter` | `packages/server/src/oracle/reporter.ts`、`reportStore.ts`、`service.ts`、`onchain.ts` | 汇总 position value、生成 target NAV 报告、计算 settlement realized rate、读取 LI.FI portfolio 作为估值输入、发布 oracle 报告、报告 hash 和本地报告存储 | Node 单元测试、场景测试，默认使用 mock publisher / value source |
+| `marketOracle` | `packages/server/src/oracle/market.ts`、`onchain.ts` | 计算 active term 的 `markRateBps`、ETF collateral USD price，支持每小时 scheduler 和上链发布到 `YieldSwapMarket` | Node 单元测试、API 测试 |
 | `app` | `packages/server/src/app.ts` | HTTP API 路由，不启动 listener，可直接用 `app.request()` 测试 | Node API 测试 |
 | `refresh/price/snapshot` | `packages/server/src/services/refresh.ts`、`price.ts`、`snapshotFile.ts` | 定时刷新 ETF snapshot、记录 price history、读写本地 JSON | 后续需要补文件系统隔离测试 |
 | `lifi` | `packages/server/src/services/lifi.ts` | 封装 LI.FI token metadata 和 quote API | 当前通过 mock quote 间接测试；真实 API 集成测试待补 |
@@ -255,6 +256,23 @@ npm run typecheck -w @liyield/server
 - settlement realized rate 默认将负收益 clamp 到 0，因为当前 `SettlementIndex` 使用 `uint256 realizedRateBps`。
 - 当前报告存储使用本地 JSON 文件，尚未接生产数据库。
 - 还没有 oracle quorum、签名报告、延迟生效和 dispute window。
+
+#### `marketOracle`
+
+职责：
+
+- 读取当前 ETF index snapshot，得到最新 ETF `priceUsd`。
+- 读取当前 active trading term。
+- 根据入选 vault 的加权 `recentApy7d` 计算 `markRateBps`。
+- 当没有可用入选 vault 时，回退到 active term 的 `baseRateBps`。
+- 支持把 `markRateBps` 和 `collateralPriceUsd` 写到链上的 `YieldSwapMarket`。
+- 支持独立 scheduler，默认按 1 小时周期执行。
+
+当前限制：
+
+- 当前 `markRateBps` 来源是策略选中池子的加权 `recentApy7d`，还不是更复杂的 forward curve / term structure。
+- 当前 `collateralPriceUsd` 取自 ETF index snapshot，而不是独立价格预言机网络。
+- 当前没有单独的 market oracle 历史存储，主要依赖链上事件和 server 日志。
 
 ### 已实现 Keeper 单元测试
 

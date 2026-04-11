@@ -41,6 +41,26 @@ const settlementIndexAbi = [
   },
 ] as const;
 
+const yieldSwapMarketOracleAbi = [
+  {
+    type: "function",
+    name: "updateMarkRate",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "termId", type: "bytes32" },
+      { name: "markRateBps", type: "uint256" },
+    ],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "updateCollateralPriceUsd",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "collateralPriceUsd", type: "uint256" }],
+    outputs: [],
+  },
+] as const;
+
 const walletClients = new Map<number, ReturnType<typeof createWalletClient>>();
 
 function chainForId(chainId: number) {
@@ -87,6 +107,10 @@ export function oraclePortfolioOwner(): string {
 
 function settlementIndexAddress() {
   return getAddress(loadKeeperDeployment().settlementIndex);
+}
+
+function yieldSwapMarketAddress() {
+  return getAddress(loadKeeperDeployment().yieldSwapMarket);
 }
 
 function asTermId(termId: string): Hex {
@@ -155,6 +179,57 @@ export async function publishSettlementOnchain(report: SettlementReport): Promis
     abi: settlementIndexAbi,
     functionName: "setSettlement",
     args: [asTermId(report.termId), BigInt(report.realizedRateBps)],
+    account: oracleAccount(),
+    chain: chainForId(chainId),
+  });
+  await sharedPublicClient(chainId).waitForTransactionReceipt({ hash });
+  return { txHash: hash };
+}
+
+export async function updateMarketMarkRateOnchain(input: {
+  termId: string;
+  markRateBps: number;
+}): Promise<{ txHash: string }> {
+  const chainId = vaultChainId();
+  const sendTransaction = walletClient(chainId).writeContract as (input: {
+    address: `0x${string}`;
+    abi: typeof yieldSwapMarketOracleAbi;
+    functionName: "updateMarkRate";
+    args: [Hex, bigint];
+    account: ReturnType<typeof oracleAccount>;
+    chain: ReturnType<typeof chainForId>;
+  }) => Promise<Hex>;
+
+  const hash = await sendTransaction({
+    address: yieldSwapMarketAddress(),
+    abi: yieldSwapMarketOracleAbi,
+    functionName: "updateMarkRate",
+    args: [asTermId(input.termId), BigInt(input.markRateBps)],
+    account: oracleAccount(),
+    chain: chainForId(chainId),
+  });
+  await sharedPublicClient(chainId).waitForTransactionReceipt({ hash });
+  return { txHash: hash };
+}
+
+export async function updateCollateralPriceUsdOnchain(input: {
+  collateralPriceUsdAtomic: bigint;
+}): Promise<{ txHash: string }> {
+  const chainId = vaultChainId();
+  const sendTransaction = walletClient(chainId).writeContract as (input: {
+    address: `0x${string}`;
+    abi: typeof yieldSwapMarketOracleAbi;
+    functionName: "updateCollateralPriceUsd";
+    args: [bigint];
+    account: ReturnType<typeof oracleAccount>;
+    chain: ReturnType<typeof chainForId>;
+  }) => Promise<Hex>;
+
+  const hash = await sendTransaction({
+    address: yieldSwapMarketAddress(),
+    abi: yieldSwapMarketOracleAbi,
+    functionName: "updateCollateralPriceUsd",
+    args: [input.collateralPriceUsdAtomic],
     account: oracleAccount(),
     chain: chainForId(chainId),
   });

@@ -154,20 +154,22 @@ Practical interpretation:
 - `notional` is the exposure being traded.
 - High `notional / collateral` means higher leverage and tighter liquidation distance.
 
-For production, account health should be based on marked PnL rather than waiting for final settlement only:
+The current contract now computes account health in USD terms, not raw `liYIELD` units:
 
-- `equity = collateralValue + unrealizedPnL`
-- `marginRatio = equity / notional`
+- `collateralValueUsd = collateralBalance * etfPriceUsd`
+- `unrealizedPnLUsd = unrealizedPnLAssets * etfPriceUsd`
+- `equityUsd = collateralValueUsd + unrealizedPnLUsd`
+- `marginRatio = equityUsd / notionalUsd`
 - liquidate when `marginRatio < maintenanceMarginRatio`
 
-The unrealized PnL should be marked from the current term rate, not just the final settlement rate:
+The unrealized PnL is marked from the current term rate, not just the final settlement rate:
 
 - long yield loses when current fixed-rate market moves above the entry rate
 - short yield loses when current fixed-rate market moves below the entry rate
 
 ### Liquidation Design
 
-Liquidation is not implemented in the current contracts yet, but the target design should work like this:
+Liquidation is implemented in the current contracts as a mark-rate-based partial liquidation flow:
 
 1. A watcher computes account health from:
    - posted `liYIELD` collateral value
@@ -189,6 +191,38 @@ Recommended production liquidation rules:
 - charge a liquidation fee in `liYIELD`
 - route residual bad debt into an insurance bucket
 - freeze new opens if settlement liquidity falls below a safe threshold
+
+### Liquidation Flow
+
+```mermaid
+flowchart TD
+    LQ[Liquidator] -->|call liquidatePosition| YM[YieldSwapMarket.sol]
+    YM -->|read markRate and account state| AH[getAccountHealth]
+    AH -->|healthy| R1[revert]
+    AH -->|liquidatable| LS[choose closeNotional slice]
+
+    LS --> PNL[realize marked PnL]
+    PNL -->|profit for account| PF[pay from LP then reserve then insurance]
+    PNL -->|loss for account| LF[deduct trader collateral]
+    LF --> WF[loss flows back to LP or reserve]
+
+    PNL --> PEN[charge liquidation penalty]
+    PEN --> LR[liquidator reward]
+    PEN --> IF[insurance fund top-up]
+
+    PEN --> UPD[unlock collateral and reduce position]
+    UPD --> OI[update term open interest]
+    OI --> DONE[emit PositionLiquidated]
+```
+
+The current contract implementation behaves as follows:
+
+- `getAccountHealth` uses the current `markRateBps`, current collateral balance, and total notional to decide whether a position owner is liquidatable.
+- `liquidatePosition` only closes a slice of the position, capped by `maxLiquidationPortionBps`.
+- Marked PnL is realized first, then the liquidation penalty is charged on the collateral slice being closed.
+- Liquidator penalty is split 50/50 between direct liquidator reward and insurance fund top-up.
+- Trader losses and trading fees flow back into LP liquidity first, or protocol reserve if no LP capital is active.
+- If the account loss exceeds remaining collateral during liquidation, insurance absorbs the shortfall before it is moved into settlement reserve.
 
 ### Liquidation Spec
 
@@ -249,6 +283,11 @@ The risk watcher should continuously publish or verify:
 - current forward/mark rate for each active term
 - long/short open interest imbalance
 - settlement liquidity utilization
+
+Operational assumption for the current market design:
+
+- ETF collateral price and term `markRate` should both be refreshed at least once per hour.
+- If either the collateral USD price or the term mark rate is older than the configured heartbeat, `getAccountHealth`, liquidation, and early close flows revert on stale oracle data.
 
 Alerting thresholds worth exposing to the UI:
 
@@ -458,6 +497,7 @@ cd packages/server && npm install && npm run dev
 - `POST /api/keeper/reconcile-runs` — poll LI.FI route status and finalize exit-side vault divestment accounting
 - `POST /api/oracle/valuation-report` — aggregate position values into target NAV reports, optionally publishing through a vault publisher
 - `POST /api/oracle/auto-valuation` — read LI.FI Earn portfolio positions for the configured oracle owner, map them onto vault managed positions, and optionally publish on-chain
+- `POST /api/oracle/market-state` — compute the active term `markRateBps` and ETF collateral USD price, and optionally publish both to `YieldSwapMarket`
 - `POST /api/oracle/settlement-report` — compute realized yield from start/end NAV and net flows, optionally publishing to `SettlementIndex`
 - `POST /api/oracle/settlement-from-valuations` — derive settlement directly from two stored valuation reports and optionally publish on-chain
 - `GET /api/oracle/valuation-reports` — list saved valuation reports
@@ -466,7 +506,7 @@ cd packages/server && npm install && npm run dev
 - `POST /api/admin/earn-snapshot` — manually collect and persist one LI.FI Earn data snapshot
 - `GET /api/keeper/rebalance` — diff vs last saved snapshot
 
-Tune ETFs, strategies, and targets in `packages/server/src/config.ts` (`defaultEtfs`, `defaultStrategies`, `defaultEarnTargets`). Optional: `LIFI_API_KEY` for partner-authenticated LI.FI and LI.FI Earn calls, `LIFI_EARN_API_BASE_URL` for the Earn Data API base URL (default `https://earn.li.fi/v1`), `LIYIELD_ADMIN_TOKEN` (Bearer) to lock admin/keeper routes in production, `LIYIELD_AUTO_REFRESH_ENABLED` / `LIYIELD_AUTO_REFRESH_INTERVAL_MS` / `LIYIELD_AUTO_REFRESH_INITIAL_DELAY_MS` to control background price recording, `LIYIELD_EARN_SNAPSHOT_ENABLED` / `LIYIELD_EARN_SNAPSHOT_INTERVAL_MS` / `LIYIELD_EARN_SNAPSHOT_INITIAL_DELAY_MS` / `LIYIELD_EARN_SNAPSHOT_HISTORY_LIMIT` to control background Earn data persistence, `LIYIELD_KEEPER_PRIVATE_KEY` / `LIYIELD_KEEPER_DEPLOYMENT_FILE` / `LIYIELD_KEEPER_EXECUTOR_ADDRESS` / `LIYIELD_KEEPER_SCHEDULER_ENABLED` / `LIYIELD_KEEPER_SCHEDULER_INTERVAL_MS` / `LIYIELD_KEEPER_SCHEDULER_INITIAL_DELAY_MS` for real keeper execution, `LIYIELD_ORACLE_PRIVATE_KEY` / `LIYIELD_ORACLE_PORTFOLIO_OWNER` / `LIYIELD_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_ORACLE_SCHEDULER_INTERVAL_MS` / `LIYIELD_ORACLE_SCHEDULER_INITIAL_DELAY_MS` / `LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED` / `LIYIELD_ORACLE_PUBLISH_MODE` for oracle automation, and `LIYIELD_RPC_URL` or `LIYIELD_RPC_URL_<chainId>` for chain RPC access.
+Tune ETFs, strategies, and targets in `packages/server/src/config.ts` (`defaultEtfs`, `defaultStrategies`, `defaultEarnTargets`). Optional: `LIFI_API_KEY` for partner-authenticated LI.FI and LI.FI Earn calls, `LIFI_EARN_API_BASE_URL` for the Earn Data API base URL (default `https://earn.li.fi/v1`), `LIYIELD_ADMIN_TOKEN` (Bearer) to lock admin/keeper routes in production, `LIYIELD_AUTO_REFRESH_ENABLED` / `LIYIELD_AUTO_REFRESH_INTERVAL_MS` / `LIYIELD_AUTO_REFRESH_INITIAL_DELAY_MS` to control background price recording, `LIYIELD_EARN_SNAPSHOT_ENABLED` / `LIYIELD_EARN_SNAPSHOT_INTERVAL_MS` / `LIYIELD_EARN_SNAPSHOT_INITIAL_DELAY_MS` / `LIYIELD_EARN_SNAPSHOT_HISTORY_LIMIT` to control background Earn data persistence, `LIYIELD_KEEPER_PRIVATE_KEY` / `LIYIELD_KEEPER_DEPLOYMENT_FILE` / `LIYIELD_KEEPER_EXECUTOR_ADDRESS` / `LIYIELD_KEEPER_SCHEDULER_ENABLED` / `LIYIELD_KEEPER_SCHEDULER_INTERVAL_MS` / `LIYIELD_KEEPER_SCHEDULER_INITIAL_DELAY_MS` for real keeper execution, `LIYIELD_ORACLE_PRIVATE_KEY` / `LIYIELD_ORACLE_PORTFOLIO_OWNER` / `LIYIELD_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_ORACLE_SCHEDULER_INTERVAL_MS` / `LIYIELD_ORACLE_SCHEDULER_INITIAL_DELAY_MS` / `LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED` / `LIYIELD_ORACLE_PUBLISH_MODE` for valuation automation, `LIYIELD_MARKET_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_MARKET_ORACLE_SCHEDULER_INTERVAL_MS` / `LIYIELD_MARKET_ORACLE_SCHEDULER_INITIAL_DELAY_MS` / `LIYIELD_MARKET_ORACLE_AUTO_PUBLISH_ENABLED` for hourly mark-rate and collateral-price publishing, and `LIYIELD_RPC_URL` or `LIYIELD_RPC_URL_<chainId>` for chain RPC access.
 
 Current default strategy:
 
@@ -488,6 +528,7 @@ Current price recording behavior:
 - `POST /api/admin/refresh` remains available for manual refreshes.
 - The keeper can also run as a real on-chain scheduler, source vault idle assets, submit LI.FI `transactionRequest`s, and reconcile completed exit routes back into vault accounting.
 - A separate oracle scheduler can consume LI.FI Earn portfolio positions, build valuation reports, and optionally publish position / target values on-chain.
+- A separate market oracle scheduler can compute the active term mark rate from weighted selected-vault APY, compute ETF collateral USD price from the current index snapshot, and publish both on-chain every hour.
 
 Server responsibilities:
 
@@ -501,6 +542,7 @@ Server responsibilities:
 - Build exit / enter rebalance tasks from stored snapshots and current target balances.
 - Reconcile submitted LI.FI routes and finalize exit-side vault divestment accounting.
 - Build oracle valuation reports from LI.FI Earn portfolio positions, derive settlement from stored valuations, and optionally publish both on-chain.
+- Compute hourly market oracle updates for `YieldSwapMarket`, including `markRateBps` and ETF collateral USD price.
 - Store keeper runs and oracle reports in local JSON for debugging, replay, and later database migration.
 - Compare stored snapshots with current targets to decide whether rebalancing is needed.
 

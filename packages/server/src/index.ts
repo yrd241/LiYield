@@ -4,6 +4,7 @@ import { createApp } from "./app.js";
 import { serverConfig } from "./config.js";
 import { runKeeperCycle } from "./keeper/orchestrator.js";
 import { persistKeeperRun, reconcileStoredKeeperRuns, startKeeperScheduler } from "./keeper/service.js";
+import { runMarketOracleCycle, startMarketOracleScheduler } from "./oracle/market.js";
 import { runOracleValuationCycle, startOracleScheduler } from "./oracle/service.js";
 import { startEarnSnapshotScheduler } from "./services/earnSnapshot.js";
 import { listEtfs } from "./services/etfRegistry.js";
@@ -41,6 +42,16 @@ startOracleScheduler(async () => {
       {
         publish: serverConfig.oracleAutoPublishEnabled,
         publishMode: serverConfig.oraclePublishMode,
+      }
+    );
+  }
+});
+startMarketOracleScheduler(async () => {
+  for (const etf of listEtfs()) {
+    await runMarketOracleCycle(
+      etf.id,
+      {
+        publish: serverConfig.marketOracleAutoPublishEnabled,
       }
     );
   }

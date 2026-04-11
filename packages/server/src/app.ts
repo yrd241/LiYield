@@ -39,9 +39,15 @@ import {
   type VaultOraclePublisher,
 } from "./oracle/reporter.js";
 import {
+  runMarketOracleCycle,
+  type MarketOraclePublisher,
+} from "./oracle/market.js";
+import {
   reportPositionValueOnchain,
   reportTargetValueOnchain,
   publishSettlementOnchain,
+  updateCollateralPriceUsdOnchain,
+  updateMarketMarkRateOnchain,
 } from "./oracle/onchain.js";
 import {
   runOracleSettlementCycle,
@@ -124,6 +130,12 @@ const oracleAutoSettlementSchema = z.object({
   clampNegativeToZero: z.boolean().optional(),
 });
 
+const marketOracleSchema = z.object({
+  publish: z.boolean().optional().default(false),
+  etfId: z.string().min(1).optional(),
+  termId: z.string().min(1).optional(),
+});
+
 const ensureTermsSchema = z.object({
   forceCreateNext: z.boolean().optional().default(false),
   configureOnchain: z.boolean().optional(),
@@ -140,7 +152,9 @@ export type AppDeps = {
   settlementPublisher?: SettlementPublisher;
   oracleValuationRunner?: typeof runOracleValuationCycle;
   oracleSettlementRunner?: typeof runOracleSettlementCycle;
+  marketOracleRunner?: typeof runMarketOracleCycle;
   oracleReportStore?: OracleReportStoreOptions;
+  marketOraclePublisher?: MarketOraclePublisher;
   earnSnapshot?: EarnSnapshotDeps;
   earnSnapshotStore?: EarnSnapshotStoreOptions;
   termStore?: TermStoreOptions;
@@ -166,6 +180,15 @@ export function createApp(deps: AppDeps = {}): Hono {
     (serverConfig.oraclePrivateKey || serverConfig.keeperPrivateKey ? publishSettlementOnchain : undefined);
   const oracleValuationRunner = deps.oracleValuationRunner ?? runOracleValuationCycle;
   const oracleSettlementRunner = deps.oracleSettlementRunner ?? runOracleSettlementCycle;
+  const marketOracleRunner = deps.marketOracleRunner ?? runMarketOracleCycle;
+  const marketOraclePublisher =
+    deps.marketOraclePublisher ??
+    (serverConfig.oraclePrivateKey || serverConfig.keeperPrivateKey
+      ? {
+          updateMarkRate: updateMarketMarkRateOnchain,
+          updateCollateralPriceUsd: updateCollateralPriceUsdOnchain,
+        }
+      : undefined);
   const termLifecycleRunner = deps.termLifecycleRunner ?? ensureTermLifecycle;
 
   app.use(
@@ -203,6 +226,7 @@ export function createApp(deps: AppDeps = {}): Hono {
 <li><code>POST /api/keeper/reconcile-runs</code></li>
 <li><code>POST /api/oracle/valuation-report</code></li>
 <li><code>POST /api/oracle/auto-valuation</code></li>
+<li><code>POST /api/oracle/market-state</code></li>
 <li><code>POST /api/oracle/settlement-report</code></li>
 <li><code>POST /api/oracle/settlement-from-valuations</code></li>
 <li><code>GET /api/oracle/valuation-reports</code></li>
@@ -237,6 +261,7 @@ export function createApp(deps: AppDeps = {}): Hono {
         keeperReconcileRuns: "POST /api/keeper/reconcile-runs",
         oracleValuationReport: "POST /api/oracle/valuation-report",
         oracleAutoValuation: "POST /api/oracle/auto-valuation",
+        oracleMarketState: "POST /api/oracle/market-state",
         oracleSettlementReport: "POST /api/oracle/settlement-report",
         oracleSettlementFromValuations: "POST /api/oracle/settlement-from-valuations",
         oracleValuationReports: "GET /api/oracle/valuation-reports",
@@ -474,6 +499,23 @@ export function createApp(deps: AppDeps = {}): Hono {
       {
         publisher: vaultOraclePublisher,
         reportStore: deps.oracleReportStore,
+      }
+    );
+    return c.json(result);
+  });
+
+  app.post("/api/oracle/market-state", adminAuth, async (c) => {
+    const json = await c.req.json().catch(() => ({}));
+    const input = marketOracleSchema.parse(json);
+    const result = await marketOracleRunner(
+      input.etfId ?? defaultEtfId,
+      {
+        termId: input.termId,
+        publish: input.publish,
+      },
+      {
+        publisher: marketOraclePublisher,
+        termStore: deps.termStore,
       }
     );
     return c.json(result);

@@ -141,7 +141,7 @@ export const serverConfig = {
   oraclePortfolioOwner: process.env.LIYIELD_ORACLE_PORTFOLIO_OWNER ?? "",
   /** Whether background oracle valuation cycles should run automatically. */
   oracleSchedulerEnabled: process.env.LIYIELD_ORACLE_SCHEDULER_ENABLED === "true",
-  /** Oracle scheduler cadence in milliseconds. Default: 15 minutes. */
+  /** Oracle valuation scheduler cadence in milliseconds. Default: 15 minutes. */
   oracleSchedulerIntervalMs: Number(process.env.LIYIELD_ORACLE_SCHEDULER_INTERVAL_MS) || 15 * 60 * 1000,
   /** Initial delay before the first oracle cycle. Default: 25 seconds. */
   oracleSchedulerInitialDelayMs: Number(process.env.LIYIELD_ORACLE_SCHEDULER_INITIAL_DELAY_MS) || 25 * 1000,
@@ -149,6 +149,14 @@ export const serverConfig = {
   oracleAutoPublishEnabled: process.env.LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED === "true",
   /** Default publish mode for oracle valuation cycles. */
   oraclePublishMode: (process.env.LIYIELD_ORACLE_PUBLISH_MODE ?? "position") as "position" | "target",
+  /** Whether the market oracle scheduler should update mark rate + collateral USD price automatically. */
+  marketOracleSchedulerEnabled: process.env.LIYIELD_MARKET_ORACLE_SCHEDULER_ENABLED !== "false",
+  /** Market oracle cadence in milliseconds. Default: 1 hour. */
+  marketOracleSchedulerIntervalMs: Number(process.env.LIYIELD_MARKET_ORACLE_SCHEDULER_INTERVAL_MS) || 60 * 60 * 1000,
+  /** Initial delay before the first market oracle cycle. Default: 35 seconds. */
+  marketOracleSchedulerInitialDelayMs: Number(process.env.LIYIELD_MARKET_ORACLE_SCHEDULER_INITIAL_DELAY_MS) || 35 * 1000,
+  /** When true, scheduled market oracle cycles also publish mark rate + collateral USD price on-chain. */
+  marketOracleAutoPublishEnabled: process.env.LIYIELD_MARKET_ORACLE_AUTO_PUBLISH_ENABLED === "true",
   /** Enable automatic term lifecycle management. */
   termSchedulerEnabled: process.env.LIYIELD_TERM_SCHEDULER_ENABLED !== "false",
   /** Term lifecycle scheduler cadence in milliseconds. Default: 1 hour. */
