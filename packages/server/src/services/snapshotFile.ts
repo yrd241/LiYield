@@ -1,19 +1,16 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 
 import { defaultEtfId } from "../config.js";
 import type { EtfPricePoint, IndexSnapshot } from "../types.js";
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const dataDir = join(__dirname, "..", "..", "data");
+import { serverDataDir } from "./dataDir.js";
 
 function snapshotPath(etfId: string): string {
-  return join(dataDir, `${etfId}-snapshot.json`);
+  return join(serverDataDir, `${etfId}-snapshot.json`);
 }
 
 function priceHistoryPath(etfId: string): string {
-  return join(dataDir, `${etfId}-price-history.json`);
+  return join(serverDataDir, `${etfId}-price-history.json`);
 }
 
 export async function readLastSnapshot(etfId = defaultEtfId): Promise<IndexSnapshot | null> {
@@ -26,7 +23,7 @@ export async function readLastSnapshot(etfId = defaultEtfId): Promise<IndexSnaps
 }
 
 export async function writeSnapshot(snap: IndexSnapshot): Promise<void> {
-  await mkdir(dataDir, { recursive: true });
+  await mkdir(serverDataDir, { recursive: true });
   await writeFile(snapshotPath(snap.etf.id), JSON.stringify(snap, null, 2), "utf8");
 }
 
@@ -40,7 +37,7 @@ export async function readPriceHistory(etfId = defaultEtfId): Promise<EtfPricePo
 }
 
 export async function appendPriceHistory(point: EtfPricePoint): Promise<void> {
-  await mkdir(dataDir, { recursive: true });
+  await mkdir(serverDataDir, { recursive: true });
   const existing = await readPriceHistory(point.etfId);
   existing.push(point);
   await writeFile(priceHistoryPath(point.etfId), JSON.stringify(existing, null, 2), "utf8");

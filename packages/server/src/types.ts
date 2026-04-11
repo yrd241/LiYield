@@ -48,6 +48,45 @@ export type LifiToken = {
   logoURI?: string;
 };
 
+export type EarnVaultAnalytics = {
+  apyBase: number | null;
+  apyReward: number | null;
+  apyTotal: number | null;
+  apy1d: number | null;
+  apy7d: number | null;
+  apy30d: number | null;
+  tvlUsd: number | null;
+  updatedAt?: string;
+  syncedAt?: string;
+};
+
+export type EarnVaultData = {
+  address: string;
+  chainId: number;
+  network?: string;
+  slug?: string;
+  name?: string;
+  description?: string | null;
+  protocolName?: string;
+  underlyingSymbols: string[];
+  lpTokenSymbol?: string;
+  lpTokenPriceUsd: number | null;
+  tags: string[];
+  isTransactional: boolean;
+  isRedeemable: boolean;
+  analytics: EarnVaultAnalytics;
+};
+
+export type EarnPortfolioPosition = {
+  chainId: number;
+  protocolName: string;
+  assetAddress: string;
+  assetSymbol: string;
+  assetDecimals?: number;
+  balanceUsd: string;
+  balanceNative: string;
+};
+
 export type WeightedVault = {
   targetId: string;
   poolId: string;
@@ -66,6 +105,8 @@ export type WeightedVault = {
   selectedByStrategy: boolean;
   priceUsd: number | null;
   composerReady: boolean;
+  earnDataUpdatedAt?: string;
+  earnDataSource?: "lifi-earn" | "static";
   thesis: string;
 };
 
@@ -109,6 +150,16 @@ export type IndexSnapshot = {
   vaults: WeightedVault[];
 };
 
+export type EarnDataSnapshot = {
+  snapshotId: string;
+  computedAt: string;
+  etfId: string;
+  mode: IndexWeightMode;
+  strategyId: string;
+  selectedTargetIds: string[];
+  vaults: WeightedVault[];
+};
+
 export type AllocationPlanRequest = {
   etfId?: string;
   treasuryChain: number;
@@ -120,12 +171,43 @@ export type AllocationPlanRequest = {
   slippage?: number;
 };
 
+export type LifiTransactionRequest = {
+  from?: string;
+  to: string;
+  data?: string;
+  value?: string;
+  gasLimit?: string;
+  gasPrice?: string;
+  chainId?: number;
+};
+
+export type LifiQuoteStep = {
+  id?: string;
+  type?: string;
+  tool?: string;
+  toolDetails?: {
+    key?: string;
+    name?: string;
+  };
+  action?: {
+    fromChainId?: number;
+    toChainId?: number;
+  };
+  estimate?: {
+    tool?: string;
+  };
+};
+
 export type QuoteSummary = {
   tool?: string;
   fromAmount: string;
   toAmount?: string;
   toAmountMin?: string;
   executionDuration?: number;
+  approvalAddress?: string;
+  routeId?: string;
+  transactionRequest?: LifiTransactionRequest;
+  includedSteps?: LifiQuoteStep[];
 };
 
 export type AllocationPlanItem = {

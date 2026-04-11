@@ -8,11 +8,12 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test src/**/*.test.ts"
+    "test": "node --import tsx --test \"src/**/*.test.ts\""
   },
   "dependencies": {
     "@hono/node-server": "^1.13.1",
     "hono": "^4.6.12",
+    "viem": "^2.47.12",
     "zod": "^3.24.1"
   },
   "devDependencies": {

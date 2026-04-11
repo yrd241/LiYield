@@ -82,7 +82,7 @@ async function quoteAllocation(
       fromToken: input.treasuryToken,
       toToken: vault.toToken,
       fromAmount: input.allocatedAmount,
-      fromAddress: input.treasuryAddress,
+      fromAddress: input.recipientAddress,
       toAddress: input.recipientAddress,
       slippage: input.slippage,
     });

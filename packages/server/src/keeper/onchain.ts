@@ -1,0 +1,442 @@
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+
+import {
+  createPublicClient,
+  createWalletClient,
+  defineChain,
+  erc20Abi,
+  getAddress,
+  http,
+  keccak256,
+  maxUint256,
+  toBytes,
+  type Address,
+  type Hex,
+} from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+
+import { rpcUrlForChain, serverConfig } from "../config.js";
+
+export type KeeperDeployment = {
+  chainId: number;
+  deployer: string;
+  demoUser?: string;
+  termLabel?: string;
+  termId?: Hex;
+  mockErc20: string;
+  vault: string;
+  settlementIndex: string;
+  yieldSwapMarket: string;
+};
+
+export type VaultManagedPosition = {
+  positionId: bigint;
+  targetId: Hex;
+  destinationChainId: bigint;
+  executor: Address;
+  externalPositionId: Hex;
+  principalAssets: bigint;
+  reportedValue: bigint;
+  openedAt: bigint;
+  lastUpdated: bigint;
+  status: number;
+};
+
+type ManagedPositionRecordObject = {
+  targetId: Hex;
+  destinationChainId: bigint;
+  executor: Address;
+  externalPositionId: Hex;
+  principalAssets: bigint;
+  reportedValue: bigint;
+  openedAt: bigint;
+  lastUpdated: bigint;
+  status: number | bigint;
+};
+
+const vaultKeeperAbi = [
+  {
+    type: "function",
+    name: "asset",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "address" }],
+  },
+  {
+    type: "function",
+    name: "availableIdleAssets",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "approvedTreasuryRecipients",
+    stateMutability: "view",
+    inputs: [{ name: "recipient", type: "address" }],
+    outputs: [{ name: "", type: "bool" }],
+  },
+  {
+    type: "function",
+    name: "setTreasuryRecipient",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "recipient", type: "address" },
+      { name: "approved", type: "bool" },
+    ],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "nextManagedPositionId",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "deployToTargetWithPosition",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "targetId", type: "bytes32" },
+      { name: "recipient", type: "address" },
+      { name: "amount", type: "uint256" },
+      { name: "destinationChainId", type: "uint256" },
+      { name: "externalPositionId", type: "bytes32" },
+    ],
+    outputs: [{ name: "positionId", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "getTargetManagedPositionIds",
+    stateMutability: "view",
+    inputs: [{ name: "targetId", type: "bytes32" }],
+    outputs: [{ name: "", type: "uint256[]" }],
+  },
+  {
+    type: "function",
+    name: "managedPositions",
+    stateMutability: "view",
+    inputs: [{ name: "positionId", type: "uint256" }],
+    outputs: [
+      {
+        type: "tuple",
+        components: [
+          { name: "targetId", type: "bytes32" },
+          { name: "destinationChainId", type: "uint256" },
+          { name: "executor", type: "address" },
+          { name: "externalPositionId", type: "bytes32" },
+          { name: "principalAssets", type: "uint256" },
+          { name: "reportedValue", type: "uint256" },
+          { name: "openedAt", type: "uint256" },
+          { name: "lastUpdated", type: "uint256" },
+          { name: "status", type: "uint8" },
+        ],
+      },
+    ],
+  },
+  {
+    type: "function",
+    name: "recordPositionDivestment",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "positionId", type: "uint256" },
+      { name: "valueReduction", type: "uint256" },
+      { name: "closePosition", type: "bool" },
+    ],
+    outputs: [],
+  },
+] as const;
+
+const publicClients = new Map<number, ReturnType<typeof createPublicClient>>();
+const walletClients = new Map<number, ReturnType<typeof createWalletClient>>();
+let deploymentCache: KeeperDeployment | null = null;
+
+function chainForId(chainId: number) {
+  return defineChain({
+    id: chainId,
+    name: `liyield-${chainId}`,
+    nativeCurrency: {
+      name: "Ether",
+      symbol: "ETH",
+      decimals: 18,
+    },
+    rpcUrls: {
+      default: {
+        http: [rpcUrlForChain(chainId)],
+      },
+    },
+  });
+}
+
+function deploymentPath(): string {
+  if (isAbsolute(serverConfig.keeperDeploymentFile)) {
+    return serverConfig.keeperDeploymentFile;
+  }
+
+  const cwdCandidate = join(process.cwd(), serverConfig.keeperDeploymentFile);
+  if (existsSync(cwdCandidate)) {
+    return cwdCandidate;
+  }
+
+  const repoRootCandidate = join(process.cwd(), "..", "..", serverConfig.keeperDeploymentFile);
+  if (existsSync(repoRootCandidate)) {
+    return repoRootCandidate;
+  }
+
+  return cwdCandidate;
+}
+
+export function loadKeeperDeployment(): KeeperDeployment {
+  if (deploymentCache) return deploymentCache;
+  const raw = readFileSync(deploymentPath(), "utf8");
+  deploymentCache = JSON.parse(raw) as KeeperDeployment;
+  return deploymentCache;
+}
+
+export function keeperAccount() {
+  if (!serverConfig.keeperPrivateKey) {
+    throw new Error("LIYIELD_KEEPER_PRIVATE_KEY is not configured");
+  }
+  const pk = serverConfig.keeperPrivateKey.startsWith("0x")
+    ? (serverConfig.keeperPrivateKey as Hex)
+    : (`0x${serverConfig.keeperPrivateKey}` as Hex);
+  return privateKeyToAccount(pk);
+}
+
+export function keeperExecutorAddress(): Address {
+  if (serverConfig.keeperExecutorAddress) {
+    return getAddress(serverConfig.keeperExecutorAddress);
+  }
+  return keeperAccount().address;
+}
+
+export function vaultChainId(): number {
+  return loadKeeperDeployment().chainId;
+}
+
+export function vaultAddress(): Address {
+  return getAddress(loadKeeperDeployment().vault);
+}
+
+export function vaultAssetAddress(): Promise<Address> {
+  const client = publicClient(vaultChainId());
+  return client.readContract({
+    address: vaultAddress(),
+    abi: vaultKeeperAbi,
+    functionName: "asset",
+  }) as Promise<Address>;
+}
+
+export function publicClient(chainId: number) {
+  const cached = publicClients.get(chainId);
+  if (cached) return cached;
+  const client = createPublicClient({
+    chain: chainForId(chainId),
+    transport: http(rpcUrlForChain(chainId)),
+  });
+  publicClients.set(chainId, client);
+  return client;
+}
+
+export function walletClient(chainId: number) {
+  const cached = walletClients.get(chainId);
+  if (cached) return cached;
+  const client = createWalletClient({
+    account: keeperAccount(),
+    chain: chainForId(chainId),
+    transport: http(rpcUrlForChain(chainId)),
+  });
+  walletClients.set(chainId, client);
+  return client;
+}
+
+export function targetIdHex(targetId: string): Hex {
+  return keccak256(toBytes(targetId));
+}
+
+export function externalPositionIdHex(value: string): Hex {
+  if (value.startsWith("0x") && value.length === 66) {
+    return value as Hex;
+  }
+  return keccak256(toBytes(value));
+}
+
+export async function readVaultInvestableAssets(): Promise<bigint> {
+  return (await publicClient(vaultChainId()).readContract({
+    address: vaultAddress(),
+    abi: vaultKeeperAbi,
+    functionName: "availableIdleAssets",
+  })) as bigint;
+}
+
+export async function ensureTreasuryRecipientApproved(recipient: Address): Promise<void> {
+  const chainId = vaultChainId();
+  const vault = vaultAddress();
+  const client = publicClient(chainId);
+  const approved = (await client.readContract({
+    address: vault,
+    abi: vaultKeeperAbi,
+    functionName: "approvedTreasuryRecipients",
+    args: [recipient],
+  })) as boolean;
+
+  if (approved) return;
+
+  const hash = await walletClient(chainId).writeContract({
+    address: vault,
+    abi: vaultKeeperAbi,
+    functionName: "setTreasuryRecipient",
+    args: [recipient, true],
+    account: keeperAccount(),
+    chain: chainForId(chainId),
+  });
+  await publicClient(chainId).waitForTransactionReceipt({ hash });
+}
+
+export async function registerVaultPositionOnchain(input: {
+  targetId: string;
+  recipientAddress: Address;
+  amount: bigint;
+  destinationChainId: number;
+  externalPositionId: string;
+}): Promise<{ positionId: string; txHash: Hex }> {
+  const chainId = vaultChainId();
+  const vault = vaultAddress();
+  await ensureTreasuryRecipientApproved(input.recipientAddress);
+
+  const nextId = (await publicClient(chainId).readContract({
+    address: vault,
+    abi: vaultKeeperAbi,
+    functionName: "nextManagedPositionId",
+  })) as bigint;
+
+  const hash = await walletClient(chainId).writeContract({
+    address: vault,
+    abi: vaultKeeperAbi,
+    functionName: "deployToTargetWithPosition",
+    args: [
+      targetIdHex(input.targetId),
+      input.recipientAddress,
+      input.amount,
+      BigInt(input.destinationChainId),
+      externalPositionIdHex(input.externalPositionId),
+    ],
+    account: keeperAccount(),
+    chain: chainForId(chainId),
+  });
+  await publicClient(chainId).waitForTransactionReceipt({ hash });
+  return {
+    positionId: nextId.toString(),
+    txHash: hash,
+  };
+}
+
+export async function readManagedPositionsByTarget(targetId: string): Promise<VaultManagedPosition[]> {
+  const chainId = vaultChainId();
+  const vault = vaultAddress();
+  const client = publicClient(chainId);
+  const positionIds = (await client.readContract({
+    address: vault,
+    abi: vaultKeeperAbi,
+    functionName: "getTargetManagedPositionIds",
+    args: [targetIdHex(targetId)],
+  })) as bigint[];
+
+  const positions = await Promise.all(
+    positionIds.map(async (positionId) => {
+      const record = (await client.readContract({
+        address: vault,
+        abi: vaultKeeperAbi,
+        functionName: "managedPositions",
+        args: [positionId],
+      })) as
+        | readonly [Hex, bigint, Address, Hex, bigint, bigint, bigint, bigint, number | bigint]
+        | ManagedPositionRecordObject;
+      const normalized: ManagedPositionRecordObject = Array.isArray(record)
+        ? {
+            targetId: record[0],
+            destinationChainId: record[1],
+            executor: record[2],
+            externalPositionId: record[3],
+            principalAssets: record[4],
+            reportedValue: record[5],
+            openedAt: record[6],
+            lastUpdated: record[7],
+            status: record[8],
+          }
+        : (record as ManagedPositionRecordObject);
+      return {
+        positionId,
+        targetId: normalized.targetId,
+        destinationChainId: normalized.destinationChainId,
+        executor: normalized.executor,
+        externalPositionId: normalized.externalPositionId,
+        principalAssets: normalized.principalAssets,
+        reportedValue: normalized.reportedValue,
+        openedAt: normalized.openedAt,
+        lastUpdated: normalized.lastUpdated,
+        status: Number(normalized.status),
+      } satisfies VaultManagedPosition;
+    })
+  );
+
+  return positions.filter((position) => position.status === 1);
+}
+
+export async function recordPositionDivestmentsOnchain(
+  reductions: Array<{ positionId: string; valueReduction: string; closePosition: boolean }>
+): Promise<Hex[]> {
+  const chainId = vaultChainId();
+  const hashes: Hex[] = [];
+  for (const reduction of reductions) {
+    const hash = await walletClient(chainId).writeContract({
+      address: vaultAddress(),
+      abi: vaultKeeperAbi,
+      functionName: "recordPositionDivestment",
+      args: [BigInt(reduction.positionId), BigInt(reduction.valueReduction), reduction.closePosition],
+      account: keeperAccount(),
+      chain: chainForId(chainId),
+    });
+    await publicClient(chainId).waitForTransactionReceipt({ hash });
+    hashes.push(hash);
+  }
+  return hashes;
+}
+
+function isNativeTokenAddress(token: string): boolean {
+  const normalized = token.toLowerCase();
+  return (
+    normalized === "0x0000000000000000000000000000000000000000" ||
+    normalized === "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  );
+}
+
+export async function ensureTokenAllowance(input: {
+  chainId: number;
+  token: Address;
+  spender: Address;
+  amount: bigint;
+}): Promise<void> {
+  if (isNativeTokenAddress(input.token)) return;
+  const owner = keeperExecutorAddress();
+  const client = publicClient(input.chainId);
+  const allowance = (await client.readContract({
+    address: input.token,
+    abi: erc20Abi,
+    functionName: "allowance",
+    args: [owner, input.spender],
+  })) as bigint;
+  if (allowance >= input.amount) return;
+
+  const hash = await walletClient(input.chainId).writeContract({
+    address: input.token,
+    abi: erc20Abi,
+    functionName: "approve",
+    args: [input.spender, maxUint256],
+    account: keeperAccount(),
+    chain: chainForId(input.chainId),
+  });
+  await publicClient(input.chainId).waitForTransactionReceipt({ hash });
+}

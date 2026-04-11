@@ -311,6 +311,8 @@ flowchart TD
 - `src/config.ts`：ETF、strategy、Earn target 和定时任务配置的总注册表。
 - `src/services/indexEngine.ts`：把策略规则转换成当前 ETF 快照和选中目标池。
 - `src/services/allocationPlan.ts`：根据 treasury 余额生成 keeper 分配计划，并向 LI.FI 请求 quote。
+- `src/keeper/execution.ts`：把 allocation plan 转换成 keeper 执行状态机，支持 dry-run、vault position 注册、LI.FI route 执行和失败记录。
+- `src/oracle/reporter.ts`：生成 position / target 估值报告，计算 term realized yield，并通过可注入 publisher 发布到合约。
 - `src/services/price.ts`：根据 NAV 和总份额计算 ETF price。
 - `src/services/refresh.ts`：后台 scheduler，定时刷新快照并记录价格点。
 - `src/services/snapshotFile.ts`：把 ETF 快照和价格历史持久化到本地文件。
@@ -398,17 +400,43 @@ cd packages/server && npm install && npm run dev
 - `GET /api/etfs` — 返回当前配置的 ETF 列表及其绑定的 strategy
 - `GET /api/index?etfId=liyield-core&mode=strategy|equal` — 返回指定 ETF 的快照
 - `GET /api/earn/targets?etfId=liyield-core` — 返回该 ETF 的候选池和策略选中池
+- `GET /api/earn/vaults?chainId=8453&asset=USDC&sortBy=apy&limit=5` — 查询 LI.FI Earn vault discovery 数据
+- `GET /api/earn/portfolio/:address` — 查询 LI.FI Earn portfolio positions
+- `GET /api/earn/snapshots?etfId=liyield-core&targetId=morpho&limit=20` — 查询已落盘的 Earn 数据快照
 - `GET /api/etfs/:etfId/price` — 返回实时 ETF price（NAV / totalShares）
 - `GET /api/etfs/:etfId/price/history` — 返回已记录的 ETF 价格点
 - `POST /api/keeper/allocation-plan` — 按入选目标拆分 treasury 资金并生成 LI.FI quotes
+- `POST /api/keeper/execute-allocation-plan` — 生成或执行 keeper allocation 状态机；默认 dry-run，不发真实交易
+- `GET /api/keeper/runs` — 查询已保存的 keeper execution runs，可按 `etfId`、`runId`、`limit` 过滤
+- `POST /api/keeper/retry-run` — 重试指定 keeper run 里失败的任务，默认 dry-run
+- `POST /api/keeper/execute-rebalance` — 自动读取上次 snapshot、生成 exit/enter 任务、读取 vault idle assets 并执行一轮 keeper cycle
+- `POST /api/keeper/reconcile-runs` — 轮询 LI.FI 路由状态，完成 exit run 的链上 divestment 记账
+- `POST /api/oracle/valuation-report` — 汇总 position value，生成 target NAV 报告，可通过 publisher 上报 vault
+- `POST /api/oracle/auto-valuation` — 读取配置好的 oracle owner 的 LI.FI Earn portfolio positions，映射到 vault managed positions，并可选上链发布
+- `POST /api/oracle/settlement-report` — 根据起止 NAV 和净流入计算 realized yield，可通过 publisher 写入 `SettlementIndex`
+- `POST /api/oracle/settlement-from-valuations` — 基于两份已保存的 valuation report 直接生成 settlement，并可选上链发布
+- `GET /api/oracle/valuation-reports` — 查询已保存的 valuation reports
+- `GET /api/oracle/settlement-reports` — 查询已保存的 settlement reports，可按 `termId` 过滤
 - `POST /api/admin/refresh` — 手动保存快照并追加一个新的 ETF 价格点
+- `POST /api/admin/earn-snapshot` — 手动采集并持久化一次 LI.FI Earn 数据快照
 - `GET /api/keeper/rebalance` — 对比当前目标和上次快照，生成再平衡 diff
 
 可在 `packages/server/src/config.ts` 的 `defaultEtfs`、`defaultStrategies`、`defaultEarnTargets` 中分别调整 ETF、strategy 和目标池。可选环境变量：
 
-- `LIFI_API_KEY`：用于携带合作方身份调用 LI.FI API
+- `LIFI_API_KEY`：用于携带合作方身份调用 LI.FI / LI.FI Earn API
+- `LIFI_EARN_API_BASE_URL`：LI.FI Earn Data API base URL，默认 `https://earn.li.fi/v1`
 - `LIYIELD_ADMIN_TOKEN`：用于保护 admin / keeper 路由；本地未设置时默认开放
 - `LIYIELD_AUTO_REFRESH_ENABLED` / `LIYIELD_AUTO_REFRESH_INTERVAL_MS` / `LIYIELD_AUTO_REFRESH_INITIAL_DELAY_MS`：用于控制后台自动价格记录任务
+- `LIYIELD_EARN_SNAPSHOT_ENABLED` / `LIYIELD_EARN_SNAPSHOT_INTERVAL_MS` / `LIYIELD_EARN_SNAPSHOT_INITIAL_DELAY_MS` / `LIYIELD_EARN_SNAPSHOT_HISTORY_LIMIT`：用于控制后台 Earn 数据落盘任务
+- `LIYIELD_KEEPER_PRIVATE_KEY`：keeper 链上执行私钥，用于 vault 和记账交易以及 LI.FI route 提交
+- `LIYIELD_KEEPER_DEPLOYMENT_FILE`：keeper 读取的 deployment 文件，默认 `packages/contracts/deployments/contracts.local.json`
+- `LIYIELD_KEEPER_EXECUTOR_ADDRESS`：可选的 keeper executor/recipient 地址，不填时默认使用 keeper 私钥地址
+- `LIYIELD_KEEPER_SCHEDULER_ENABLED` / `LIYIELD_KEEPER_SCHEDULER_INTERVAL_MS` / `LIYIELD_KEEPER_SCHEDULER_INITIAL_DELAY_MS`：用于控制后台 keeper 调仓任务
+- `LIYIELD_ORACLE_PRIVATE_KEY`：oracle 链上发布私钥；未设置时可回退使用 keeper 私钥
+- `LIYIELD_ORACLE_PORTFOLIO_OWNER`：oracle 估值读取的 LI.FI Earn portfolio 所属地址
+- `LIYIELD_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_ORACLE_SCHEDULER_INTERVAL_MS` / `LIYIELD_ORACLE_SCHEDULER_INITIAL_DELAY_MS`：用于控制后台 oracle valuation 任务
+- `LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED` / `LIYIELD_ORACLE_PUBLISH_MODE`：控制 oracle 自动估值时是否同步上链，以及按 position 还是 target 维度发布
+- `LIYIELD_RPC_URL` 或 `LIYIELD_RPC_URL_<chainId>`：keeper 使用的 RPC URL
 
 当前默认 strategy：
 
@@ -425,13 +453,42 @@ cd packages/server && npm install && npm run dev
 - 每次刷新都会持久化最新快照，并追加一个 ETF 价格点
 - `POST /api/admin/refresh` 仍然可用于手动刷新
 
+当前 Earn 数据持久化方式：
+
+- Server 启动时会拉起独立的 Earn snapshot scheduler
+- 默认每 15 分钟采集一次所有已配置 ETF 的候选 Earn targets
+- 每条快照会记录 `targetId`、链、协议、market、APY、7d APY、TVL、LP price、是否可交易、是否被策略选中、权重和排名
+- 当前落盘方式是本地 JSON 文件，后续生产环境应替换为数据库或时序存储
+- `POST /api/admin/earn-snapshot` 可手动触发一次采集，`GET /api/earn/snapshots` 可查询历史快照
+
+当前 keeper 执行方式：
+
+- 支持真实链上 adapter：keeper 可读取 vault idle assets、调用 `LiYieldVault.deployToTargetWithPosition`、提交 LI.FI `transactionRequest`
+- 支持 exit route reconciliation：keeper 会根据 LI.FI status 完成后，再调用 vault `recordPositionDivestment`
+- 支持自动 scheduler：可按固定周期执行 keeper cycle，也可通过 `POST /api/keeper/execute-rebalance` 手动触发
+- 当前 run / reconcile / report 持久化仍然是本地 JSON，生产环境应替换为数据库和分布式锁
+
+当前 oracle 执行方式：
+
+- 支持使用 LI.FI Earn portfolio positions 作为估值输入源，并按 target token + chain 映射到 vault managed positions
+- 支持真实链上 publisher：可调用 `LiYieldVault.reportPositionValue`、`LiYieldVault.reportTargetValue` 和 `SettlementIndex.setSettlement`
+- 支持自动 scheduler：可按固定周期生成 valuation report，并可选自动上链发布
+- 支持基于历史 valuation report 直接生成 settlement report，也可通过 `POST /api/oracle/settlement-from-valuations` 手动触发
+- 当前 report 持久化仍然是本地 JSON，生产环境应替换为数据库，并补签名、quorum 和 dispute 机制
+
 Server 的职责：
 
 - 维护 ETF 与 strategy 的注册表
 - 将策略规则转换成前端可消费的 ETF 快照
+- 通过 LI.FI Earn Data API 获取 vault APY、TVL、LP token price、transactional capability 和 portfolio positions
 - 基于 NAV 和总份额计算并暴露 ETF price
 - 在定时刷新时记录 ETF 价格历史
 - 基于 treasury 余额生成 keeper 执行计划
+- 执行 keeper dry-run / on-chain 状态机，记录 `pending/dry_run/running/succeeded/failed/skipped`
+- 自动读取上次 snapshot，生成 exit / enter 调仓任务
+- 对已提交的 LI.FI route 做 status reconciliation，并在 exit 完成后更新 vault deployed accounting
+- 生成 oracle valuation report 和 settlement report
+- 本地 JSON 保存 keeper runs 和 oracle reports，方便调试、回放和后续接数据库
 - 比较历史快照和当前目标，判断是否需要再平衡
 
 ## 合约 (`packages/contracts`)
@@ -463,15 +520,19 @@ forge test
 - “过去 7 天收益 Top 3、周频调仓”策略骨架
 - `strategy / equal` 两种模式的指数首页
 - ETF 实时价格计算和价格历史记录
+- LI.FI Earn Data API 接入，用于 APY/TVL/portfolio 数据；失败时 fallback 静态配置
 - 基于 LI.FI quote 的 keeper allocation-plan 接口
+- keeper execution 状态机、dry-run API、本地 run 存储、手动 retry 和执行锁
+- oracle valuation / settlement 模块、LI.FI portfolio value source、链上 publisher、本地报告存储、手动 API 和自动 scheduler
 - 最小版 vault + Yield Swap 合约
 
 尚未实现：
 
 - 从前端发起真实的 deposit / redeem 交易
 - 基于真实持仓和市场价值的实时 NAV / 历史价格
-- keeper 代 treasury 实际提交并执行 LI.FI 路由
-- Yield Swap 生产级结算、预言机和风控机制
+- 生产数据库，当前 keeper runs 和 oracle reports 使用本地 JSON 文件
+- 比 LI.FI portfolio 更强的多链 oracle 校验、oracle 签名报告、quorum 和 dispute window
+- Yield Swap 生产级风控机制
 
 ## 代理说明（可选）
 

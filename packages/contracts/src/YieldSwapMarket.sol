@@ -3,7 +3,7 @@ pragma solidity ^0.8.24;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 
 import {SettlementIndex} from "./SettlementIndex.sol";
 
@@ -11,8 +11,13 @@ import {SettlementIndex} from "./SettlementIndex.sol";
 /// @notice A minimal protocol-as-counterparty market where users post `liYIELD`
 ///         as collateral and take a long/short view on future realized strategy yield.
 ///         The fixed rate is priced on-chain from a simple term-level quote curve.
-contract YieldSwapMarket is Ownable {
+contract YieldSwapMarket is AccessControl {
     using SafeERC20 for IERC20;
+
+    bytes32 public constant TREASURY_ROLE = keccak256("TREASURY_ROLE");
+    bytes32 public constant RISK_MANAGER_ROLE = keccak256("RISK_MANAGER_ROLE");
+    bytes32 public constant TERM_MANAGER_ROLE = keccak256("TERM_MANAGER_ROLE");
+    bytes32 public constant MARK_RATE_ORACLE_ROLE = keccak256("MARK_RATE_ORACLE_ROLE");
 
     enum Side {
         LongYield,
@@ -105,15 +110,19 @@ contract YieldSwapMarket is Ownable {
         uint256 remainingNotional
     );
 
-    constructor(address liToken_, address settlementIndex_, address initialOwner)
-        Ownable(initialOwner)
-    {
-        if (liToken_ == address(0) || settlementIndex_ == address(0) || initialOwner == address(0)) {
+    constructor(address liToken_, address settlementIndex_, address initialAdmin) {
+        if (liToken_ == address(0) || settlementIndex_ == address(0) || initialAdmin == address(0)) {
             revert ZeroAddress();
         }
 
         liToken = IERC20(liToken_);
         settlementIndex = SettlementIndex(settlementIndex_);
+
+        _grantRole(DEFAULT_ADMIN_ROLE, initialAdmin);
+        _grantRole(TREASURY_ROLE, initialAdmin);
+        _grantRole(RISK_MANAGER_ROLE, initialAdmin);
+        _grantRole(TERM_MANAGER_ROLE, initialAdmin);
+        _grantRole(MARK_RATE_ORACLE_ROLE, initialAdmin);
     }
 
     function availableCollateral(address user) public view returns (uint256) {
@@ -136,13 +145,13 @@ contract YieldSwapMarket is Ownable {
         emit CollateralWithdrawn(msg.sender, amount);
     }
 
-    function seedSettlementLiquidity(uint256 amount) external onlyOwner {
+    function seedSettlementLiquidity(uint256 amount) external onlyRole(TREASURY_ROLE) {
         liToken.safeTransferFrom(msg.sender, address(this), amount);
         settlementLiquidity += amount;
         emit SettlementLiquiditySeeded(amount);
     }
 
-    function fundInsurance(uint256 amount) external onlyOwner {
+    function fundInsurance(uint256 amount) external onlyRole(TREASURY_ROLE) {
         liToken.safeTransferFrom(msg.sender, address(this), amount);
         insuranceFundBalance += amount;
         emit InsuranceFunded(amount);
@@ -152,7 +161,7 @@ contract YieldSwapMarket is Ownable {
         uint256 maintenanceMarginBps_,
         uint256 liquidationPenaltyBps_,
         uint256 maxLiquidationPortionBps_
-    ) external onlyOwner {
+    ) external onlyRole(RISK_MANAGER_ROLE) {
         maintenanceMarginBps = maintenanceMarginBps_;
         liquidationPenaltyBps = liquidationPenaltyBps_;
         maxLiquidationPortionBps = maxLiquidationPortionBps_;
@@ -168,7 +177,7 @@ contract YieldSwapMarket is Ownable {
         bytes32 termId,
         uint256 baseRateBps,
         uint256 rateScalarBps
-    ) external onlyOwner {
+    ) external onlyRole(TERM_MANAGER_ROLE) {
         TermMarket storage termMarket = termMarkets[termId];
         termMarket.baseRateBps = baseRateBps;
         termMarket.rateScalarBps = rateScalarBps;
@@ -177,7 +186,7 @@ contract YieldSwapMarket is Ownable {
         emit TermConfigured(termId, baseRateBps, rateScalarBps);
     }
 
-    function updateMarkRate(bytes32 termId, uint256 markRateBps) external onlyOwner {
+    function updateMarkRate(bytes32 termId, uint256 markRateBps) external onlyRole(MARK_RATE_ORACLE_ROLE) {
         TermMarket storage termMarket = termMarkets[termId];
         if (!termMarket.isConfigured) {
             revert TermNotConfigured();

@@ -22,7 +22,7 @@ contract LiYieldScenarioTest is Test {
 
     function setUp() public {
         underlying = new MockERC20("Demo USDC", "dUSDC");
-        vault = new LiYieldVault(IERC20(address(underlying)));
+        vault = new LiYieldVault(IERC20(address(underlying)), owner);
         settlementIndex = new SettlementIndex(owner);
         market = new YieldSwapMarket(address(vault), address(settlementIndex), owner);
 

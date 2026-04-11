@@ -3,9 +3,56 @@ import { cors } from "hono/cors";
 import { z } from "zod";
 
 import { defaultEtfId, serverConfig } from "./config.js";
+import { createDefaultKeeperExecutionDeps, finalizeExitDivestments } from "./keeper/adapters.js";
+import {
+  executeKeeperAllocationPlan,
+  retryFailedKeeperExecutionRun,
+  type KeeperExecutionDeps,
+} from "./keeper/execution.js";
+import { withKeeperLock } from "./keeper/lock.js";
+import { runKeeperCycle } from "./keeper/orchestrator.js";
+import { type KeeperReconcileDeps } from "./keeper/reconcile.js";
 import { buildKeeperRebalancePlan } from "./keeper/rebalancePlanner.js";
+import { reconcileStoredKeeperRuns } from "./keeper/service.js";
+import {
+  appendKeeperExecutionRun,
+  getKeeperExecutionRun,
+  readKeeperExecutionRuns,
+  type KeeperRunStoreOptions,
+} from "./keeper/runStore.js";
 import { adminAuth } from "./middleware/adminAuth.js";
-import { buildAllocationPlan } from "./services/allocationPlan.js";
+import {
+  appendSettlementReport,
+  appendValuationReport,
+  readSettlementReports,
+  readValuationReports,
+  type OracleReportStoreOptions,
+} from "./oracle/reportStore.js";
+import {
+  buildSettlementReport,
+  buildValuationReport,
+  publishPositionValuations,
+  publishSettlementReport,
+  publishTargetValuations,
+  type SettlementPublisher,
+  type VaultOraclePublisher,
+} from "./oracle/reporter.js";
+import {
+  reportPositionValueOnchain,
+  reportTargetValueOnchain,
+  publishSettlementOnchain,
+} from "./oracle/onchain.js";
+import {
+  runOracleSettlementCycle,
+  runOracleValuationCycle,
+} from "./oracle/service.js";
+import { buildAllocationPlan, type AllocationPlanDeps } from "./services/allocationPlan.js";
+import { fetchEarnPortfolioPositions, fetchEarnVaults } from "./services/earn.js";
+import { recordEarnDataSnapshot, type EarnSnapshotDeps } from "./services/earnSnapshot.js";
+import {
+  readEarnDataSnapshots,
+  type EarnSnapshotStoreOptions,
+} from "./services/earnSnapshotStore.js";
 import { listEtfs } from "./services/etfRegistry.js";
 import { buildIndexSnapshot, buildTargetCatalog } from "./services/indexEngine.js";
 import { getPriceHistory, getRealtimePrice } from "./services/price.js";
@@ -15,6 +62,7 @@ import { readLastSnapshot } from "./services/snapshotFile.js";
 
 const modeSchema = z.enum(["strategy", "equal"]).optional().default("strategy");
 const etfIdSchema = z.string().min(1).optional().default(defaultEtfId);
+const earnVaultSortSchema = z.enum(["apy", "tvl"]).optional();
 
 const allocationPlanSchema = z.object({
   etfId: z.string().min(1).optional(),
@@ -27,8 +75,86 @@ const allocationPlanSchema = z.object({
   slippage: z.number().positive().max(1).optional(),
 });
 
-export function createApp(): Hono {
+const executeAllocationPlanSchema = allocationPlanSchema.extend({
+  dryRun: z.boolean().optional().default(true),
+});
+
+const retryKeeperRunSchema = z.object({
+  runId: z.string().min(1),
+  dryRun: z.boolean().optional().default(true),
+});
+
+const valuationReportSchema = z.object({
+  publish: z.boolean().optional().default(false),
+  publishMode: z.enum(["position", "target"]).optional().default("position"),
+  positions: z.array(
+    z.object({
+      positionId: z.string().min(1),
+      targetId: z.string().min(1),
+      value: z.string().regex(/^\d+$/),
+    })
+  ),
+});
+
+const settlementReportSchema = z.object({
+  publish: z.boolean().optional().default(false),
+  termId: z.string().min(1),
+  startValue: z.string().regex(/^\d+$/),
+  endValue: z.string().regex(/^\d+$/),
+  netFlows: z.string().regex(/^-?\d+$/).optional(),
+  clampNegativeToZero: z.boolean().optional(),
+});
+
+const oracleAutoValuationSchema = z.object({
+  publish: z.boolean().optional().default(false),
+  publishMode: z.enum(["position", "target"]).optional(),
+  etfId: z.string().min(1).optional(),
+});
+
+const oracleAutoSettlementSchema = z.object({
+  publish: z.boolean().optional().default(false),
+  termId: z.string().min(1),
+  startReportId: z.string().min(1),
+  endReportId: z.string().min(1),
+  netFlows: z.string().regex(/^-?\d+$/).optional(),
+  clampNegativeToZero: z.boolean().optional(),
+});
+
+export type AppDeps = {
+  allocationPlan?: AllocationPlanDeps;
+  keeperExecution?: KeeperExecutionDeps;
+  keeperRunStore?: KeeperRunStoreOptions;
+  keeperReconcile?: KeeperReconcileDeps;
+  keeperCycleRunner?: typeof runKeeperCycle;
+  keeperRunsReconciler?: typeof reconcileStoredKeeperRuns;
+  vaultOraclePublisher?: VaultOraclePublisher;
+  settlementPublisher?: SettlementPublisher;
+  oracleValuationRunner?: typeof runOracleValuationCycle;
+  oracleSettlementRunner?: typeof runOracleSettlementCycle;
+  oracleReportStore?: OracleReportStoreOptions;
+  earnSnapshot?: EarnSnapshotDeps;
+  earnSnapshotStore?: EarnSnapshotStoreOptions;
+};
+
+export function createApp(deps: AppDeps = {}): Hono {
   const app = new Hono();
+  const keeperExecutionDeps =
+    deps.keeperExecution ?? (serverConfig.keeperPrivateKey ? createDefaultKeeperExecutionDeps() : undefined);
+  const keeperCycleRunner = deps.keeperCycleRunner ?? runKeeperCycle;
+  const keeperRunsReconciler = deps.keeperRunsReconciler ?? reconcileStoredKeeperRuns;
+  const vaultOraclePublisher =
+    deps.vaultOraclePublisher ??
+    (serverConfig.oraclePrivateKey || serverConfig.keeperPrivateKey
+      ? {
+          reportPositionValue: reportPositionValueOnchain,
+          reportTargetValue: reportTargetValueOnchain,
+        }
+      : undefined);
+  const settlementPublisher =
+    deps.settlementPublisher ??
+    (serverConfig.oraclePrivateKey || serverConfig.keeperPrivateKey ? publishSettlementOnchain : undefined);
+  const oracleValuationRunner = deps.oracleValuationRunner ?? runOracleValuationCycle;
+  const oracleSettlementRunner = deps.oracleSettlementRunner ?? runOracleSettlementCycle;
 
   app.use(
     "/*",
@@ -52,8 +178,22 @@ export function createApp(): Hono {
 <li><a href="/api/etfs">/api/etfs</a></li>
 <li><a href="/api/index">/api/index</a> — <code>?etfId=${defaultEtfId}&mode=strategy</code></li>
 <li><a href="/api/earn/targets">/api/earn/targets</a> — <code>?etfId=${defaultEtfId}</code></li>
+<li><a href="/api/earn/vaults?chainId=8453&asset=USDC&sortBy=apy&limit=5">/api/earn/vaults</a></li>
+<li><a href="/api/earn/snapshots">/api/earn/snapshots</a> — <code>?etfId=${defaultEtfId}&limit=20</code></li>
 <li><a href="/api/etfs/${defaultEtfId}/price">/api/etfs/${defaultEtfId}/price</a></li>
 <li><code>POST /api/keeper/allocation-plan</code></li>
+<li><code>POST /api/keeper/execute-allocation-plan</code></li>
+<li><code>GET /api/keeper/runs</code></li>
+<li><code>POST /api/keeper/retry-run</code></li>
+<li><code>POST /api/keeper/execute-rebalance</code></li>
+<li><code>POST /api/keeper/reconcile-runs</code></li>
+<li><code>POST /api/oracle/valuation-report</code></li>
+<li><code>POST /api/oracle/auto-valuation</code></li>
+<li><code>POST /api/oracle/settlement-report</code></li>
+<li><code>POST /api/oracle/settlement-from-valuations</code></li>
+<li><code>GET /api/oracle/valuation-reports</code></li>
+<li><code>GET /api/oracle/settlement-reports</code></li>
+<li><code>POST /api/admin/earn-snapshot</code></li>
 </ul>
 </body></html>`);
     }
@@ -66,9 +206,24 @@ export function createApp(): Hono {
         etfs: "/api/etfs",
         index: `/api/index?etfId=${defaultEtfId}&mode=strategy`,
         earnTargets: `/api/earn/targets?etfId=${defaultEtfId}`,
+        earnVaults: "/api/earn/vaults?chainId=8453&asset=USDC&sortBy=apy&limit=5",
+        earnPortfolio: "/api/earn/portfolio/:address",
+        earnSnapshots: `/api/earn/snapshots?etfId=${defaultEtfId}&limit=20`,
         etfPrice: `/api/etfs/${defaultEtfId}/price`,
         etfPriceHistory: `/api/etfs/${defaultEtfId}/price/history`,
         keeperAllocationPlan: "POST /api/keeper/allocation-plan",
+        keeperExecuteAllocationPlan: "POST /api/keeper/execute-allocation-plan",
+        keeperRuns: "GET /api/keeper/runs",
+        keeperRetryRun: "POST /api/keeper/retry-run",
+        keeperExecuteRebalance: "POST /api/keeper/execute-rebalance",
+        keeperReconcileRuns: "POST /api/keeper/reconcile-runs",
+        oracleValuationReport: "POST /api/oracle/valuation-report",
+        oracleAutoValuation: "POST /api/oracle/auto-valuation",
+        oracleSettlementReport: "POST /api/oracle/settlement-report",
+        oracleSettlementFromValuations: "POST /api/oracle/settlement-from-valuations",
+        oracleValuationReports: "GET /api/oracle/valuation-reports",
+        oracleSettlementReports: "GET /api/oracle/settlement-reports",
+        adminEarnSnapshot: "POST /api/admin/earn-snapshot",
       },
     });
   });
@@ -110,6 +265,44 @@ export function createApp(): Hono {
     });
   });
 
+  app.get("/api/earn/vaults", async (c) => {
+    const chainIdRaw = c.req.query("chainId");
+    const limitRaw = c.req.query("limit");
+    const vaults = await fetchEarnVaults(
+      {
+        chainId: chainIdRaw ? z.coerce.number().int().positive().parse(chainIdRaw) : undefined,
+        asset: c.req.query("asset") ?? undefined,
+        protocol: c.req.query("protocol") ?? undefined,
+        sortBy: earnVaultSortSchema.parse(c.req.query("sortBy") ?? undefined),
+        limit: limitRaw ? z.coerce.number().int().positive().max(100).parse(limitRaw) : undefined,
+      },
+      serverConfig.lifiCacheTtlMs
+    );
+
+    return c.json({
+      computedAt: new Date().toISOString(),
+      vaults,
+    });
+  });
+
+  app.get("/api/earn/portfolio/:address", async (c) => {
+    const address = z.string().min(1).parse(c.req.param("address"));
+    const positions = await fetchEarnPortfolioPositions(address, serverConfig.lifiCacheTtlMs);
+    return c.json({
+      computedAt: new Date().toISOString(),
+      address,
+      positions,
+    });
+  });
+
+  app.get("/api/earn/snapshots", async (c) => {
+    const limit = Math.max(0, Number(c.req.query("limit")) || 20);
+    const etfId = c.req.query("etfId") ?? undefined;
+    const targetId = c.req.query("targetId") ?? undefined;
+    const snapshots = await readEarnDataSnapshots({ etfId, targetId, limit }, deps.earnSnapshotStore);
+    return c.json({ snapshots });
+  });
+
   app.get("/api/etfs/:etfId/price", async (c) => {
     const etfId = etfIdSchema.parse(c.req.param("etfId") ?? defaultEtfId);
     const price = await getRealtimePrice(etfId);
@@ -126,8 +319,141 @@ export function createApp(): Hono {
   app.post("/api/keeper/allocation-plan", adminAuth, async (c) => {
     const json = await c.req.json();
     const input = allocationPlanSchema.parse(json);
-    const plan = await buildAllocationPlan(input);
+    const plan = await buildAllocationPlan(input, deps.allocationPlan);
     return c.json(plan);
+  });
+
+  app.post("/api/keeper/execute-allocation-plan", adminAuth, async (c) => {
+    const json = await c.req.json();
+    const input = executeAllocationPlanSchema.parse(json);
+    const { dryRun, ...allocationInput } = input;
+    const allocationPlan = await buildAllocationPlan(allocationInput, deps.allocationPlan);
+    const execution = await withKeeperLock(allocationPlan.etf.id, async () =>
+      executeKeeperAllocationPlan(allocationPlan, keeperExecutionDeps, { dryRun })
+    );
+    await appendKeeperExecutionRun(execution, deps.keeperRunStore);
+    return c.json({ allocationPlan, execution });
+  });
+
+  app.post("/api/keeper/retry-run", adminAuth, async (c) => {
+    const json = await c.req.json();
+    const input = retryKeeperRunSchema.parse(json);
+    const previousRun = await getKeeperExecutionRun(input.runId, deps.keeperRunStore);
+    if (!previousRun) return c.json({ error: "keeper run not found" }, 404);
+
+    const execution = await withKeeperLock(previousRun.etfId, async () =>
+      retryFailedKeeperExecutionRun(previousRun, keeperExecutionDeps, { dryRun: input.dryRun })
+    );
+    await appendKeeperExecutionRun(execution, deps.keeperRunStore);
+    return c.json({ previousRun, execution });
+  });
+
+  app.post("/api/keeper/execute-rebalance", adminAuth, async (c) => {
+    const dryRun = z.coerce.boolean().optional().parse(c.req.query("dryRun") ?? undefined) ?? true;
+    const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
+    const result = await withKeeperLock(etfId, async () =>
+      keeperCycleRunner(
+        etfId,
+        {
+          allocationPlan: deps.allocationPlan,
+          keeperExecution: keeperExecutionDeps,
+        },
+        { dryRun }
+      )
+    );
+
+    if (result.exitRun) {
+      await appendKeeperExecutionRun(result.exitRun, deps.keeperRunStore);
+    }
+    if (result.enterRun) {
+      await appendKeeperExecutionRun(result.enterRun, deps.keeperRunStore);
+    }
+    return c.json(result);
+  });
+
+  app.post("/api/keeper/reconcile-runs", adminAuth, async (c) => {
+    const updatedRuns = await keeperRunsReconciler(deps.keeperRunStore, {
+      finalizeExitReductions: async (reductions) => finalizeExitDivestments(reductions),
+      ...deps.keeperReconcile,
+    });
+    return c.json({ updatedRuns });
+  });
+
+  app.get("/api/keeper/runs", adminAuth, async (c) => {
+    const runId = c.req.query("runId");
+    if (runId) {
+      const run = await getKeeperExecutionRun(runId, deps.keeperRunStore);
+      if (!run) return c.json({ run: null }, 404);
+      return c.json({ run });
+    }
+
+    const limit = Math.max(0, Number(c.req.query("limit")) || 20);
+    const etfId = c.req.query("etfId") ?? undefined;
+    const runs = await readKeeperExecutionRuns({ etfId, limit }, deps.keeperRunStore);
+    return c.json({ runs });
+  });
+
+  app.post("/api/oracle/valuation-report", adminAuth, async (c) => {
+    const json = await c.req.json();
+    const input = valuationReportSchema.parse(json);
+    const report = buildValuationReport(input.positions);
+    const published = input.publish
+      ? input.publishMode === "target"
+        ? await publishTargetValuations(report, vaultOraclePublisher ?? {})
+        : await publishPositionValuations(report, vaultOraclePublisher ?? {})
+      : [];
+    const stored = await appendValuationReport(report, published, deps.oracleReportStore);
+
+    return c.json({ report, published, stored });
+  });
+
+  app.post("/api/oracle/auto-valuation", adminAuth, async (c) => {
+    const json = await c.req.json().catch(() => ({}));
+    const input = oracleAutoValuationSchema.parse(json);
+    const result = await oracleValuationRunner(
+      input.etfId ?? defaultEtfId,
+      {
+        publish: input.publish,
+        publishMode: input.publishMode,
+      },
+      {
+        publisher: vaultOraclePublisher,
+        reportStore: deps.oracleReportStore,
+      }
+    );
+    return c.json(result);
+  });
+
+  app.post("/api/oracle/settlement-report", adminAuth, async (c) => {
+    const json = await c.req.json();
+    const input = settlementReportSchema.parse(json);
+    const report = buildSettlementReport(input.termId, input);
+    const published = input.publish ? await publishSettlementReport(report, settlementPublisher) : null;
+    const stored = await appendSettlementReport(report, published, deps.oracleReportStore);
+    return c.json({ report, published, stored });
+  });
+
+  app.post("/api/oracle/settlement-from-valuations", adminAuth, async (c) => {
+    const json = await c.req.json();
+    const input = oracleAutoSettlementSchema.parse(json);
+    const result = await oracleSettlementRunner(input, {
+      publisher: settlementPublisher,
+      reportStore: deps.oracleReportStore,
+    });
+    return c.json(result);
+  });
+
+  app.get("/api/oracle/valuation-reports", adminAuth, async (c) => {
+    const limit = Math.max(0, Number(c.req.query("limit")) || 20);
+    const reports = await readValuationReports({ limit }, deps.oracleReportStore);
+    return c.json({ reports });
+  });
+
+  app.get("/api/oracle/settlement-reports", adminAuth, async (c) => {
+    const limit = Math.max(0, Number(c.req.query("limit")) || 20);
+    const termId = c.req.query("termId") ?? undefined;
+    const reports = await readSettlementReports({ termId, limit }, deps.oracleReportStore);
+    return c.json({ reports });
   });
 
   app.post("/api/admin/refresh", adminAuth, async (c) => {
@@ -135,6 +461,16 @@ export function createApp(): Hono {
     const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
     const snap = await refreshEtfSnapshot(etfId, mode);
     return c.json({ saved: true, snapshot: snap });
+  });
+
+  app.post("/api/admin/earn-snapshot", adminAuth, async (c) => {
+    const mode = modeSchema.parse(c.req.query("mode") ?? "strategy");
+    const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
+    const snapshot = await recordEarnDataSnapshot(etfId, mode, {
+      ...deps.earnSnapshot,
+      store: deps.earnSnapshot?.store ?? deps.earnSnapshotStore,
+    });
+    return c.json({ saved: true, snapshot });
   });
 
   app.get("/api/admin/snapshot", adminAuth, async (c) => {

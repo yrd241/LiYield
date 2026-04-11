@@ -311,6 +311,8 @@ The system has three distinct flows that run in parallel:
 - `src/config.ts`: canonical registry for ETFs, strategies, Earn targets, and scheduler settings.
 - `src/services/indexEngine.ts`: turns strategy rules into a current ETF snapshot and selected target set.
 - `src/services/allocationPlan.ts`: converts treasury balances into keeper execution plans and LI.FI quotes.
+- `src/keeper/execution.ts`: turns allocation plans into a keeper execution state machine with dry-run, vault position registration, LI.FI route execution, and failure recording.
+- `src/oracle/reporter.ts`: builds position / target valuation reports, computes term realized yield, and publishes through injectable contract publishers.
 - `src/services/price.ts`: computes ETF price from NAV and total shares.
 - `src/services/refresh.ts`: background scheduler that refreshes snapshots and appends price points.
 - `src/services/snapshotFile.ts`: persists ETF snapshots and price history to local storage.
@@ -396,13 +398,28 @@ cd packages/server && npm install && npm run dev
 - `GET /api/etfs` — list configured ETFs and their bound strategies
 - `GET /api/index?etfId=liyield-core&mode=strategy|equal` — ETF snapshot for a given strategy mode
 - `GET /api/earn/targets?etfId=liyield-core` — current candidate targets and strategy-selected targets
+- `GET /api/earn/vaults?chainId=8453&asset=USDC&sortBy=apy&limit=5` — query LI.FI Earn vault discovery data
+- `GET /api/earn/portfolio/:address` — query LI.FI Earn portfolio positions
+- `GET /api/earn/snapshots?etfId=liyield-core&targetId=morpho&limit=20` — read persisted Earn data snapshots
 - `GET /api/etfs/:etfId/price` — realtime ETF price derived from NAV / shares
 - `GET /api/etfs/:etfId/price/history` — recorded ETF price points
 - `POST /api/keeper/allocation-plan` — split treasury funds across selected targets and fetch LI.FI quotes
+- `POST /api/keeper/execute-allocation-plan` — build or execute the keeper allocation state machine; defaults to dry-run and does not submit real transactions
+- `GET /api/keeper/runs` — list saved keeper execution runs, filterable by `etfId`, `runId`, and `limit`
+- `POST /api/keeper/retry-run` — retry failed tasks from a saved keeper run; defaults to dry-run
+- `POST /api/keeper/execute-rebalance` — read the last snapshot, generate exit/enter tasks, source vault idle assets, and execute one keeper cycle
+- `POST /api/keeper/reconcile-runs` — poll LI.FI route status and finalize exit-side vault divestment accounting
+- `POST /api/oracle/valuation-report` — aggregate position values into target NAV reports, optionally publishing through a vault publisher
+- `POST /api/oracle/auto-valuation` — read LI.FI Earn portfolio positions for the configured oracle owner, map them onto vault managed positions, and optionally publish on-chain
+- `POST /api/oracle/settlement-report` — compute realized yield from start/end NAV and net flows, optionally publishing to `SettlementIndex`
+- `POST /api/oracle/settlement-from-valuations` — derive settlement directly from two stored valuation reports and optionally publish on-chain
+- `GET /api/oracle/valuation-reports` — list saved valuation reports
+- `GET /api/oracle/settlement-reports` — list saved settlement reports, filterable by `termId`
 - `POST /api/admin/refresh` — manually save a snapshot and append a new ETF price point
+- `POST /api/admin/earn-snapshot` — manually collect and persist one LI.FI Earn data snapshot
 - `GET /api/keeper/rebalance` — diff vs last saved snapshot
 
-Tune ETFs, strategies, and targets in `packages/server/src/config.ts` (`defaultEtfs`, `defaultStrategies`, `defaultEarnTargets`). Optional: `LIFI_API_KEY` for partner-authenticated LI.FI calls, `LIYIELD_ADMIN_TOKEN` (Bearer) to lock admin/keeper routes in production, and `LIYIELD_AUTO_REFRESH_ENABLED` / `LIYIELD_AUTO_REFRESH_INTERVAL_MS` / `LIYIELD_AUTO_REFRESH_INITIAL_DELAY_MS` to control background price recording.
+Tune ETFs, strategies, and targets in `packages/server/src/config.ts` (`defaultEtfs`, `defaultStrategies`, `defaultEarnTargets`). Optional: `LIFI_API_KEY` for partner-authenticated LI.FI and LI.FI Earn calls, `LIFI_EARN_API_BASE_URL` for the Earn Data API base URL (default `https://earn.li.fi/v1`), `LIYIELD_ADMIN_TOKEN` (Bearer) to lock admin/keeper routes in production, `LIYIELD_AUTO_REFRESH_ENABLED` / `LIYIELD_AUTO_REFRESH_INTERVAL_MS` / `LIYIELD_AUTO_REFRESH_INITIAL_DELAY_MS` to control background price recording, `LIYIELD_EARN_SNAPSHOT_ENABLED` / `LIYIELD_EARN_SNAPSHOT_INTERVAL_MS` / `LIYIELD_EARN_SNAPSHOT_INITIAL_DELAY_MS` / `LIYIELD_EARN_SNAPSHOT_HISTORY_LIMIT` to control background Earn data persistence, `LIYIELD_KEEPER_PRIVATE_KEY` / `LIYIELD_KEEPER_DEPLOYMENT_FILE` / `LIYIELD_KEEPER_EXECUTOR_ADDRESS` / `LIYIELD_KEEPER_SCHEDULER_ENABLED` / `LIYIELD_KEEPER_SCHEDULER_INTERVAL_MS` / `LIYIELD_KEEPER_SCHEDULER_INITIAL_DELAY_MS` for real keeper execution, `LIYIELD_ORACLE_PRIVATE_KEY` / `LIYIELD_ORACLE_PORTFOLIO_OWNER` / `LIYIELD_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_ORACLE_SCHEDULER_INTERVAL_MS` / `LIYIELD_ORACLE_SCHEDULER_INITIAL_DELAY_MS` / `LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED` / `LIYIELD_ORACLE_PUBLISH_MODE` for oracle automation, and `LIYIELD_RPC_URL` or `LIYIELD_RPC_URL_<chainId>` for chain RPC access.
 
 Current default strategy:
 
@@ -417,15 +434,27 @@ Current price recording behavior:
 - A background scheduler starts when the server boots.
 - By default it refreshes all configured ETFs every 1 hour.
 - Each refresh persists the latest snapshot and appends a new ETF price point.
+- A separate Earn snapshot scheduler also starts on server boot.
+- By default it records configured ETF candidate Earn targets every 15 minutes.
+- Each Earn snapshot stores `targetId`, chain, protocol, market, APY, 7d APY, TVL, LP price, transaction capability, strategy selection, weight, and rank.
+- The current persistence layer is local JSON; production should replace the store with a database or time-series backend.
 - `POST /api/admin/refresh` remains available for manual refreshes.
+- The keeper can also run as a real on-chain scheduler, source vault idle assets, submit LI.FI `transactionRequest`s, and reconcile completed exit routes back into vault accounting.
+- A separate oracle scheduler can consume LI.FI Earn portfolio positions, build valuation reports, and optionally publish position / target values on-chain.
 
 Server responsibilities:
 
 - Keep the canonical ETF and strategy registry.
 - Convert strategy rules into an ETF snapshot for the frontend.
+- Fetch vault APY, TVL, LP-token price, transactional capability, and portfolio positions from the LI.FI Earn Data API.
 - Calculate and expose ETF price from NAV and total shares.
 - Record ETF price history on scheduled refresh.
 - Generate keeper execution plans from treasury balances.
+- Run keeper dry-run / on-chain execution state machines with `pending/dry_run/running/succeeded/failed/skipped` statuses.
+- Build exit / enter rebalance tasks from stored snapshots and current target balances.
+- Reconcile submitted LI.FI routes and finalize exit-side vault divestment accounting.
+- Build oracle valuation reports from LI.FI Earn portfolio positions, derive settlement from stored valuations, and optionally publish both on-chain.
+- Store keeper runs and oracle reports in local JSON for debugging, replay, and later database migration.
 - Compare stored snapshots with current targets to decide whether rebalancing is needed.
 
 ## Contracts (`packages/contracts`)
@@ -457,15 +486,19 @@ Implemented now:
 - weekly top-3-by-7d-yield strategy skeleton
 - index dashboard with strategy / equal modes
 - realtime ETF price computation and persisted price history
+- LI.FI Earn Data API integration for APY/TVL/portfolio data with static fallback
 - keeper allocation-plan endpoint using LI.FI quotes
+- keeper execution state machine, real signer/RPC adapters, dry-run API, local run storage, manual retry, automatic scheduler, and execution lock
+- oracle valuation / settlement modules with LI.FI portfolio-backed value source, on-chain publishers, local report storage, manual APIs, and automatic valuation scheduler
 - minimal vault + yield swap contracts
 
 Not implemented yet:
 
 - user deposit / redeem transactions wired from the UI
 - real treasury accounting and market-backed live NAV history
-- keeper execution pipeline that submits the LI.FI routes on behalf of the treasury
-- production-grade settlement, oracle, and risk controls for Yield Swap
+- production database; keeper runs and oracle reports currently use local JSON files
+- richer multichain oracle verification beyond LI.FI portfolio data, oracle signed reports, quorum, and dispute windows
+- production-grade Yield Swap risk controls
 
 ## Notes: proxy (optional)
 

@@ -26,11 +26,12 @@ contract LiYieldTest is Test {
     address alice = address(0xA11CE);
     address bob = address(0xB0B);
     address owner = address(0xBEEF);
+    address targetAdapter = address(0xCAFE);
     bytes32 termId = keccak256("TERM-7D-001");
 
     function setUp() public {
         underlying = new MockERC20("Underlying", "UND");
-        vault = new LiYieldVault(IERC20(address(underlying)));
+        vault = new LiYieldVault(IERC20(address(underlying)), owner);
         settlementIndex = new SettlementIndex(owner);
         market = new YieldSwapMarket(address(vault), address(settlementIndex), owner);
 
@@ -77,6 +78,368 @@ contract LiYieldTest is Test {
         assertEq(market.collateralBalance(alice), 10.217e18);
         assertEq(market.availableCollateral(alice), 10.217e18);
         assertEq(market.lockedCollateral(alice), 0);
+    }
+
+    function test_initialAdminHasAllProtocolRoles() public view {
+        assertTrue(vault.hasRole(vault.DEFAULT_ADMIN_ROLE(), owner));
+        assertTrue(vault.hasRole(vault.KEEPER_ROLE(), owner));
+        assertTrue(vault.hasRole(vault.TREASURY_ROLE(), owner));
+        assertTrue(vault.hasRole(vault.PAUSER_ROLE(), owner));
+        assertTrue(vault.hasRole(vault.VALUATION_ORACLE_ROLE(), owner));
+        assertTrue(settlementIndex.hasRole(settlementIndex.DEFAULT_ADMIN_ROLE(), owner));
+        assertTrue(settlementIndex.hasRole(settlementIndex.SETTLEMENT_ORACLE_ROLE(), owner));
+        assertTrue(market.hasRole(market.DEFAULT_ADMIN_ROLE(), owner));
+        assertTrue(market.hasRole(market.TREASURY_ROLE(), owner));
+        assertTrue(market.hasRole(market.RISK_MANAGER_ROLE(), owner));
+        assertTrue(market.hasRole(market.TERM_MANAGER_ROLE(), owner));
+        assertTrue(market.hasRole(market.MARK_RATE_ORACLE_ROLE(), owner));
+    }
+
+    function test_vaultKeeperDeploysAndRecordsDivestment() public {
+        bytes32 targetId = keccak256("target:morpho-usdc");
+
+        assertEq(vault.availableIdleAssets(), 400e18);
+        assertEq(vault.totalAssets(), 400e18);
+
+        vm.startPrank(owner);
+        vault.setTreasuryRecipient(targetAdapter, true);
+        vault.deployToTarget(targetId, targetAdapter, 50e18);
+        vm.stopPrank();
+
+        (uint256 deployedAssets,, bool exists) = vault.targetPositions(targetId);
+        assertTrue(exists);
+        assertEq(deployedAssets, 50e18);
+        assertEq(vault.totalDeployedAssets(), 50e18);
+        assertEq(vault.availableIdleAssets(), 350e18);
+        assertEq(vault.totalAssets(), 400e18);
+        assertEq(vault.totalManagedAssets(), 400e18);
+        assertEq(vault.deployedAssets(targetId), 50e18);
+        assertEq(underlying.balanceOf(targetAdapter), 50e18);
+
+        underlying.mint(address(vault), 30e18);
+
+        vm.prank(owner);
+        vault.recordDivestment(targetId, 30e18);
+
+        (deployedAssets,, exists) = vault.targetPositions(targetId);
+        assertTrue(exists);
+        assertEq(deployedAssets, 20e18);
+        assertEq(vault.totalDeployedAssets(), 20e18);
+        assertEq(vault.availableIdleAssets(), 380e18);
+        assertEq(vault.totalAssets(), 400e18);
+        assertEq(vault.totalManagedAssets(), 400e18);
+        assertEq(vault.deployedAssets(targetId), 20e18);
+    }
+
+    function test_vaultKeeperCanReportTargetValueChange() public {
+        bytes32 targetId = keccak256("target:ethena-susde");
+
+        vm.startPrank(owner);
+        vault.setTreasuryRecipient(targetAdapter, true);
+        vault.deployToTarget(targetId, targetAdapter, 50e18);
+        vault.reportTargetValue(targetId, 60e18);
+        vm.stopPrank();
+
+        (uint256 deployedAssets,, bool exists) = vault.targetPositions(targetId);
+        assertTrue(exists);
+        assertEq(deployedAssets, 60e18);
+        assertEq(vault.totalDeployedAssets(), 60e18);
+        assertEq(vault.availableIdleAssets(), 350e18);
+        assertEq(vault.totalAssets(), 410e18);
+        assertEq(vault.totalManagedAssets(), 410e18);
+    }
+
+    function test_vaultRedeemCapacityIsLimitedByIdleAssets() public {
+        bytes32 targetId = keccak256("target:idle-limit");
+        uint256 aliceMaxWithdrawBefore = vault.maxWithdraw(alice);
+        uint256 aliceMaxRedeemBefore = vault.maxRedeem(alice);
+
+        vm.startPrank(owner);
+        vault.setTreasuryRecipient(targetAdapter, true);
+        vault.deployToTarget(targetId, targetAdapter, 350e18);
+        vm.stopPrank();
+
+        assertEq(vault.availableIdleAssets(), 50e18);
+        assertEq(vault.totalAssets(), 400e18);
+        assertEq(vault.maxWithdraw(alice), 50e18);
+        assertLt(vault.maxWithdraw(alice), aliceMaxWithdrawBefore);
+        assertLt(vault.maxRedeem(alice), aliceMaxRedeemBefore);
+    }
+
+    function test_vaultRolesAreEnforced() public {
+        bytes32 targetId = keccak256("target:unauthorized");
+
+        vm.startPrank(alice);
+        vm.expectRevert();
+        vault.deployToTarget(targetId, address(0xCAFE), 1e18);
+        vm.expectRevert();
+        vault.setTreasuryRecipient(address(0xCAFE), true);
+        vm.expectRevert();
+        vault.pause();
+        vm.stopPrank();
+
+        vm.startPrank(owner);
+        vault.setTreasuryRecipient(targetAdapter, true);
+        vault.deployToTarget(targetId, targetAdapter, 1e18);
+        vm.stopPrank();
+
+        vm.startPrank(alice);
+        vm.expectRevert();
+        vault.recordDivestment(targetId, 1e18);
+        vm.expectRevert();
+        vault.reportTargetValue(targetId, 2e18);
+        vm.stopPrank();
+    }
+
+    function test_vaultKeeperCannotDeployToUnapprovedTreasuryRecipient() public {
+        vm.expectRevert(LiYieldVault.TreasuryRecipientNotApproved.selector);
+        vm.prank(owner);
+        vault.deployToTarget(keccak256("target:not-approved"), targetAdapter, 1e18);
+    }
+
+    function test_vaultKeeperAndValuationOracleRolesAreSeparated() public {
+        bytes32 targetId = keccak256("target:split-roles");
+        address keeper = address(0x5151);
+        address oracle = address(0x6161);
+
+        vm.startPrank(owner);
+        vault.setTreasuryRecipient(targetAdapter, true);
+        vault.grantRole(vault.KEEPER_ROLE(), keeper);
+        vault.grantRole(vault.VALUATION_ORACLE_ROLE(), oracle);
+        vm.stopPrank();
+
+        vm.prank(keeper);
+        vault.deployToTarget(targetId, targetAdapter, 1e18);
+
+        vm.expectRevert();
+        vm.prank(keeper);
+        vault.reportTargetValue(targetId, 2e18);
+
+        vm.expectRevert();
+        vm.prank(oracle);
+        vault.recordDivestment(targetId, 1e18);
+
+        vm.prank(oracle);
+        vault.reportTargetValue(targetId, 2e18);
+
+        assertEq(vault.deployedAssets(targetId), 2e18);
+    }
+
+    function test_vaultPositionAccountingTracksExecutionMetadataAndTargetIndex() public {
+        bytes32 targetId = keccak256("target:position-metadata");
+        bytes32 externalPositionId = keccak256("lifi-exec-1");
+
+        vm.startPrank(owner);
+        vault.setTreasuryRecipient(targetAdapter, true);
+        uint256 positionId = vault.deployToTargetWithPosition(targetId, targetAdapter, 25e18, 1, externalPositionId);
+        vm.stopPrank();
+
+        (
+            bytes32 storedTargetId,
+            uint256 destinationChainId,
+            address executor,
+            bytes32 storedExternalPositionId,
+            uint256 principalAssets,
+            uint256 reportedValue,
+            ,
+            ,
+            LiYieldVault.ManagedPositionStatus status
+        ) = vault.managedPositions(positionId);
+
+        assertEq(positionId, 1);
+        assertEq(storedTargetId, targetId);
+        assertEq(destinationChainId, 1);
+        assertEq(executor, targetAdapter);
+        assertEq(storedExternalPositionId, externalPositionId);
+        assertEq(principalAssets, 25e18);
+        assertEq(reportedValue, 25e18);
+        assertEq(uint256(status), uint256(LiYieldVault.ManagedPositionStatus.Active));
+
+        uint256[] memory positionIds = vault.getTargetManagedPositionIds(targetId);
+        assertEq(positionIds.length, 1);
+        assertEq(positionIds[0], positionId);
+    }
+
+    function test_vaultPositionValueReportAndDivestmentUpdateAggregates() public {
+        bytes32 targetId = keccak256("target:position-value");
+
+        vm.startPrank(owner);
+        vault.setTreasuryRecipient(targetAdapter, true);
+        uint256 positionId = vault.deployToTargetWithPosition(targetId, targetAdapter, 50e18, 1, bytes32("position-1"));
+        vault.reportPositionValue(positionId, 70e18);
+        vm.stopPrank();
+
+        assertEq(vault.deployedAssets(targetId), 70e18);
+        assertEq(vault.totalDeployedAssets(), 70e18);
+        assertEq(vault.totalAssets(), 420e18);
+
+        vm.prank(owner);
+        vault.recordPositionDivestment(positionId, 20e18, false);
+
+        (, , , , uint256 principalAssets, uint256 reportedValue, , , LiYieldVault.ManagedPositionStatus status) =
+            vault.managedPositions(positionId);
+        assertEq(principalAssets, 35714285714285714286);
+        assertEq(reportedValue, 50e18);
+        assertEq(uint256(status), uint256(LiYieldVault.ManagedPositionStatus.Active));
+        assertEq(vault.deployedAssets(targetId), 50e18);
+        assertEq(vault.totalDeployedAssets(), 50e18);
+
+        vm.prank(owner);
+        vault.recordPositionDivestment(positionId, 50e18, true);
+
+        (, , , , principalAssets, reportedValue, , , status) = vault.managedPositions(positionId);
+        assertEq(principalAssets, 0);
+        assertEq(reportedValue, 0);
+        assertEq(uint256(status), uint256(LiYieldVault.ManagedPositionStatus.Closed));
+        assertEq(vault.deployedAssets(targetId), 0);
+        assertEq(vault.totalDeployedAssets(), 0);
+    }
+
+    function test_vaultCanCloseZeroValuePositionAfterOracleMarksLoss() public {
+        bytes32 targetId = keccak256("target:zero-value-position");
+
+        vm.startPrank(owner);
+        vault.setTreasuryRecipient(targetAdapter, true);
+        uint256 positionId = vault.deployToTargetWithPosition(targetId, targetAdapter, 50e18, 1, bytes32("position-zero"));
+        vault.reportPositionValue(positionId, 0);
+        vault.recordPositionDivestment(positionId, 0, true);
+        vm.stopPrank();
+
+        (, , , , uint256 principalAssets, uint256 reportedValue, , , LiYieldVault.ManagedPositionStatus status) =
+            vault.managedPositions(positionId);
+        assertEq(principalAssets, 0);
+        assertEq(reportedValue, 0);
+        assertEq(uint256(status), uint256(LiYieldVault.ManagedPositionStatus.Closed));
+        assertEq(vault.deployedAssets(targetId), 0);
+        assertEq(vault.totalDeployedAssets(), 0);
+    }
+
+    function test_vaultAccruesManagementFeeAsShares() public {
+        uint256 ownerSharesBefore = vault.balanceOf(owner);
+        uint256 totalSupplyBefore = vault.totalSupply();
+
+        vm.prank(owner);
+        vault.setFeeConfig(owner, 100);
+
+        vm.warp(block.timestamp + 365 days);
+
+        uint256 feeShares = vault.accrueManagementFee();
+
+        assertGt(feeShares, 0);
+        assertGt(vault.balanceOf(owner), ownerSharesBefore);
+        assertGt(vault.totalSupply(), totalSupplyBefore);
+    }
+
+    function test_vaultEmergencyRedeemIdleAllowsProRataIdleExitWhilePaused() public {
+        vm.startPrank(owner);
+        vault.setTreasuryRecipient(targetAdapter, true);
+        vault.deployToTarget(keccak256("target:emergency"), targetAdapter, 300e18);
+        vault.activateEmergencyMode();
+        vm.stopPrank();
+
+        uint256 aliceShares = vault.balanceOf(alice);
+        uint256 aliceUnderlyingBefore = underlying.balanceOf(alice);
+
+        vm.prank(alice);
+        uint256 assets = vault.emergencyRedeemIdle(aliceShares, alice, alice);
+
+        assertEq(assets, 25e18);
+        assertEq(underlying.balanceOf(alice), aliceUnderlyingBefore + 25e18);
+        assertEq(vault.balanceOf(alice), 0);
+        assertTrue(vault.paused());
+        assertTrue(vault.emergencyMode());
+    }
+
+    function test_vaultPauseBlocksUserAndKeeperFlows() public {
+        vm.prank(owner);
+        vault.pause();
+
+        vm.startPrank(alice);
+        vm.expectRevert();
+        vault.deposit(1e18, alice);
+        vm.expectRevert();
+        vault.withdraw(1e18, alice, alice);
+        vm.stopPrank();
+
+        vm.expectRevert();
+        vm.prank(owner);
+        vault.deployToTarget(keccak256("target:paused"), address(0xCAFE), 1e18);
+
+        vm.prank(owner);
+        vault.unpause();
+
+        vm.startPrank(owner);
+        vault.setTreasuryRecipient(targetAdapter, true);
+        vault.deployToTarget(keccak256("target:unpaused"), targetAdapter, 1e18);
+        vm.stopPrank();
+    }
+
+    function test_settlementOracleRoleCanBeGrantedSeparately() public {
+        bytes32 settlementOracleRole = settlementIndex.SETTLEMENT_ORACLE_ROLE();
+
+        vm.prank(owner);
+        settlementIndex.grantRole(settlementOracleRole, bob);
+
+        vm.prank(bob);
+        settlementIndex.setSettlement(termId, 900);
+
+        (uint256 realizedRateBps,, bool isSet) = settlementIndex.getSettlement(termId);
+        assertEq(realizedRateBps, 900);
+        assertTrue(isSet);
+    }
+
+    function test_nonSettlementOracleCannotPublishSettlement() public {
+        vm.expectRevert();
+        vm.prank(alice);
+        settlementIndex.setSettlement(termId, 900);
+    }
+
+    function test_marketRolesAreEnforcedIndependently() public {
+        bytes32 nextTerm = keccak256("TERM-7D-002");
+
+        vm.expectRevert();
+        vm.prank(alice);
+        market.configureTerm(nextTerm, 600, 1000);
+
+        vm.expectRevert();
+        vm.prank(alice);
+        market.updateMarkRate(termId, 600);
+
+        vm.expectRevert();
+        vm.prank(alice);
+        market.setRiskParameters(1_600, 500, 5_000);
+
+        vm.startPrank(alice);
+        vault.approve(address(market), type(uint256).max);
+        vm.expectRevert();
+        market.seedSettlementLiquidity(1e18);
+        vm.expectRevert();
+        market.fundInsurance(1e18);
+        vm.stopPrank();
+    }
+
+    function test_grantedMarketRolesCanPerformOnlyTheirOwnActions() public {
+        bytes32 nextTerm = keccak256("TERM-7D-002");
+
+        vm.startPrank(owner);
+        market.grantRole(market.TERM_MANAGER_ROLE(), bob);
+        market.grantRole(market.MARK_RATE_ORACLE_ROLE(), alice);
+        vm.stopPrank();
+
+        vm.prank(bob);
+        market.configureTerm(nextTerm, 600, 900);
+
+        vm.prank(alice);
+        market.updateMarkRate(nextTerm, 625);
+
+        vm.expectRevert();
+        vm.prank(bob);
+        market.updateMarkRate(nextTerm, 650);
+
+        (, , uint256 markRateBps, , , bool isConfigured, bool hasMarkRate) = market.termMarkets(nextTerm);
+        assertTrue(isConfigured);
+        assertTrue(hasMarkRate);
+        assertEq(markRateBps, 625);
     }
 
     function test_openShortYieldAndSettleLoss() public {

@@ -103,6 +103,8 @@ export const serverConfig = {
   lifiApiKey: process.env.LIFI_API_KEY ?? "",
   /** Base URL for LI.FI API. */
   lifiApiBaseUrl: process.env.LIFI_API_BASE_URL ?? "https://li.quest/v1",
+  /** Base URL for LI.FI Earn Data API. */
+  lifiEarnApiBaseUrl: process.env.LIFI_EARN_API_BASE_URL ?? "https://earn.li.fi/v1",
   /** Default history length returned by the price history endpoint. */
   priceHistoryLimit: Number(process.env.LIYIELD_PRICE_HISTORY_LIMIT) || 52,
   /** Enable background snapshot + price recording on an interval. */
@@ -111,4 +113,50 @@ export const serverConfig = {
   autoRefreshIntervalMs: Number(process.env.LIYIELD_AUTO_REFRESH_INTERVAL_MS) || 60 * 60 * 1000,
   /** Delay before the first scheduled refresh after boot. Default: 10 seconds. */
   autoRefreshInitialDelayMs: Number(process.env.LIYIELD_AUTO_REFRESH_INITIAL_DELAY_MS) || 10 * 1000,
+  /** Enable background LI.FI Earn data persistence on an interval. */
+  earnSnapshotEnabled: process.env.LIYIELD_EARN_SNAPSHOT_ENABLED !== "false",
+  /** LI.FI Earn refresh cadence is roughly 15 minutes, so this should not be materially lower in production. */
+  earnSnapshotIntervalMs: Number(process.env.LIYIELD_EARN_SNAPSHOT_INTERVAL_MS) || 15 * 60 * 1000,
+  /** Delay before the first scheduled Earn snapshot after boot. Default: 15 seconds. */
+  earnSnapshotInitialDelayMs: Number(process.env.LIYIELD_EARN_SNAPSHOT_INITIAL_DELAY_MS) || 15 * 1000,
+  /** Max locally persisted Earn snapshots per ETF in the JSON store. */
+  earnSnapshotHistoryLimit: Number(process.env.LIYIELD_EARN_SNAPSHOT_HISTORY_LIMIT) || 1000,
+  /** Path to the deployment file used by server-side keepers. */
+  keeperDeploymentFile: process.env.LIYIELD_KEEPER_DEPLOYMENT_FILE ?? "packages/contracts/deployments/contracts.local.json",
+  /** Keeper private key used for on-chain transactions. */
+  keeperPrivateKey: process.env.LIYIELD_KEEPER_PRIVATE_KEY ?? "",
+  /** Optional override for the keeper executor/recipient address. */
+  keeperExecutorAddress: process.env.LIYIELD_KEEPER_EXECUTOR_ADDRESS ?? "",
+  /** Enable automatic keeper rebalancing. */
+  keeperSchedulerEnabled: process.env.LIYIELD_KEEPER_SCHEDULER_ENABLED === "true",
+  /** How often the keeper cycle should run. Default: 1 hour. */
+  keeperSchedulerIntervalMs: Number(process.env.LIYIELD_KEEPER_SCHEDULER_INTERVAL_MS) || 60 * 60 * 1000,
+  /** Delay before the first keeper cycle after boot. Default: 20 seconds. */
+  keeperSchedulerInitialDelayMs: Number(process.env.LIYIELD_KEEPER_SCHEDULER_INITIAL_DELAY_MS) || 20 * 1000,
+  /** Polling interval for LI.FI route status reconciliation. Default: 30 seconds. */
+  keeperRouteStatusPollIntervalMs: Number(process.env.LIYIELD_KEEPER_ROUTE_STATUS_POLL_INTERVAL_MS) || 30 * 1000,
+  /** Oracle private key used for on-chain valuation and settlement publishing. */
+  oraclePrivateKey: process.env.LIYIELD_ORACLE_PRIVATE_KEY ?? "",
+  /** Address whose LI.FI Earn portfolio should be used as the oracle value source. */
+  oraclePortfolioOwner: process.env.LIYIELD_ORACLE_PORTFOLIO_OWNER ?? "",
+  /** Whether background oracle valuation cycles should run automatically. */
+  oracleSchedulerEnabled: process.env.LIYIELD_ORACLE_SCHEDULER_ENABLED === "true",
+  /** Oracle scheduler cadence in milliseconds. Default: 15 minutes. */
+  oracleSchedulerIntervalMs: Number(process.env.LIYIELD_ORACLE_SCHEDULER_INTERVAL_MS) || 15 * 60 * 1000,
+  /** Initial delay before the first oracle cycle. Default: 25 seconds. */
+  oracleSchedulerInitialDelayMs: Number(process.env.LIYIELD_ORACLE_SCHEDULER_INITIAL_DELAY_MS) || 25 * 1000,
+  /** When true, scheduled/manual oracle valuation cycles also publish on-chain. */
+  oracleAutoPublishEnabled: process.env.LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED === "true",
+  /** Default publish mode for oracle valuation cycles. */
+  oraclePublishMode: (process.env.LIYIELD_ORACLE_PUBLISH_MODE ?? "position") as "position" | "target",
 };
+
+export function rpcUrlForChain(chainId: number): string {
+  const envKey = `LIYIELD_RPC_URL_${chainId}`;
+  const fromSpecific = process.env[envKey];
+  if (fromSpecific && fromSpecific.length > 0) return fromSpecific;
+  const fromDefault = process.env.LIYIELD_RPC_URL;
+  if (fromDefault && fromDefault.length > 0) return fromDefault;
+  if (chainId === 31337) return "http://127.0.0.1:8545";
+  throw new Error(`Missing RPC URL for chain ${chainId}. Set ${envKey} or LIYIELD_RPC_URL.`);
+}

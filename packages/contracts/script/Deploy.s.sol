@@ -19,7 +19,7 @@ contract Deploy is Script {
         vm.startBroadcast(deployerPk);
 
         token = new MockERC20("Demo USDC", "dUSDC");
-        vault = new LiYieldVault(token);
+        vault = new LiYieldVault(token, deployer);
         settlementIndex = new SettlementIndex(deployer);
         market = new YieldSwapMarket(address(vault), address(settlementIndex), deployer);
 
@@ -53,7 +53,8 @@ contract Deploy is Script {
         address settlementIndex,
         address market
     ) internal {
-        string memory path = string.concat(vm.projectRoot(), "/deployments/contracts.local.json");
+        string memory defaultPath = string.concat(vm.projectRoot(), "/deployments/contracts.local.json");
+        string memory path = vm.envOr("LIYIELD_DEPLOYMENT_OUTPUT_FILE", defaultPath);
         string memory obj = "contracts";
 
         vm.serializeUint(obj, "chainId", block.chainid);

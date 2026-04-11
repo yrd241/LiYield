@@ -1,5 +1,6 @@
 import { defaultEtfId } from "../config.js";
 import type {
+  EarnVaultData,
   EarnTargetConfig,
   EtfConfig,
   IndexSnapshot,
@@ -7,6 +8,7 @@ import type {
   LifiToken,
   WeightedVault,
 } from "../types.js";
+import { fetchEarnVault, mergeEarnVaultData } from "./earn.js";
 import { getEtfConfig, getStrategyConfig, resolveCandidateTargets } from "./etfRegistry.js";
 import { fetchLifiToken } from "./lifi.js";
 import { buildStrategySummary, computeEqualWeights, rankTargetsByApy7d, selectTargets } from "./strategyEngine.js";
@@ -21,7 +23,8 @@ function buildVaults(
   etf: EtfConfig,
   candidateTargets: EarnTargetConfig[],
   selectedTargets: EarnTargetConfig[],
-  tokenMeta: Map<string, LifiToken | null>
+  tokenMeta: Map<string, LifiToken | null>,
+  earnVaults: Map<string, EarnVaultData | null>
 ): WeightedVault[] {
   const selectedIds = new Set(selectedTargets.map((target) => target.id));
   const ranking = new Map(rankTargetsByApy7d(candidateTargets).map((target, index) => [target.id, index + 1]));
@@ -29,6 +32,7 @@ function buildVaults(
 
   return selectedTargets.map((target, index) => {
     const token = tokenMeta.get(target.id) ?? null;
+    const earn = mergeEarnVaultData(target, earnVaults.get(target.id) ?? null);
     return {
       targetId: target.id,
       poolId: target.id,
@@ -36,17 +40,19 @@ function buildVaults(
       chainId: target.chainId,
       project: target.protocol,
       market: target.market,
-      symbol: token?.symbol ?? target.market,
+      symbol: token?.symbol ?? earn.lpTokenSymbol ?? target.market,
       toToken: target.toToken,
       category: target.category,
-      tvlUsd: (etf.navUsd * weights[index]) / 10_000,
-      apy: target.expectedApy,
-      recentApy7d: target.recentApy7d,
+      tvlUsd: earn.tvlUsd ?? (etf.navUsd * weights[index]) / 10_000,
+      apy: earn.apy,
+      recentApy7d: earn.recentApy7d,
       weightBps: weights[index],
       rank7d: ranking.get(target.id) ?? index + 1,
       selectedByStrategy: selectedIds.has(target.id),
-      priceUsd: toUsd(token?.priceUSD),
-      composerReady: true,
+      priceUsd: earn.priceUsd ?? toUsd(token?.priceUSD),
+      composerReady: earn.composerReady,
+      earnDataUpdatedAt: earn.earnDataUpdatedAt,
+      earnDataSource: earn.earnDataSource,
       thesis: target.thesis,
     };
   });
@@ -55,7 +61,8 @@ function buildVaults(
 function buildCandidateVaultCatalog(
   candidateTargets: EarnTargetConfig[],
   selectedTargets: EarnTargetConfig[],
-  tokenMeta: Map<string, LifiToken | null>
+  tokenMeta: Map<string, LifiToken | null>,
+  earnVaults: Map<string, EarnVaultData | null>
 ): WeightedVault[] {
   const selectedIds = new Set(selectedTargets.map((target) => target.id));
   const ranking = new Map(rankTargetsByApy7d(candidateTargets).map((target, index) => [target.id, index + 1]));
@@ -67,6 +74,7 @@ function buildCandidateVaultCatalog(
     .sort((a, b) => (ranking.get(a.id) ?? 999) - (ranking.get(b.id) ?? 999))
     .map((target) => {
       const token = tokenMeta.get(target.id) ?? null;
+      const earn = mergeEarnVaultData(target, earnVaults.get(target.id) ?? null);
       return {
         targetId: target.id,
         poolId: target.id,
@@ -74,20 +82,46 @@ function buildCandidateVaultCatalog(
         chainId: target.chainId,
         project: target.protocol,
         market: target.market,
-        symbol: token?.symbol ?? target.market,
+        symbol: token?.symbol ?? earn.lpTokenSymbol ?? target.market,
         toToken: target.toToken,
         category: target.category,
-        tvlUsd: 0,
-        apy: target.expectedApy,
-        recentApy7d: target.recentApy7d,
+        tvlUsd: earn.tvlUsd ?? 0,
+        apy: earn.apy,
+        recentApy7d: earn.recentApy7d,
         weightBps: selectedWeights.get(target.id) ?? 0,
         rank7d: ranking.get(target.id) ?? 0,
         selectedByStrategy: selectedIds.has(target.id),
-        priceUsd: toUsd(token?.priceUSD),
-        composerReady: true,
+        priceUsd: earn.priceUsd ?? toUsd(token?.priceUSD),
+        composerReady: earn.composerReady,
+        earnDataUpdatedAt: earn.earnDataUpdatedAt,
+        earnDataSource: earn.earnDataSource,
         thesis: target.thesis,
       };
     });
+}
+
+async function loadEarnVaults(
+  targets: readonly EarnTargetConfig[],
+  cacheTtlMs: number
+): Promise<Map<string, EarnVaultData | null>> {
+  const earnEntries = await Promise.all(
+    targets.map(async (target) => [target.id, await fetchEarnVault(target.chainId, target.toToken, cacheTtlMs)] as const)
+  );
+  return new Map(earnEntries);
+}
+
+function applyEarnRuntimeData(
+  targets: readonly EarnTargetConfig[],
+  earnVaults: Map<string, EarnVaultData | null>
+): EarnTargetConfig[] {
+  return targets.map((target) => {
+    const earn = mergeEarnVaultData(target, earnVaults.get(target.id) ?? null);
+    return {
+      ...target,
+      expectedApy: earn.apy,
+      recentApy7d: earn.recentApy7d,
+    };
+  });
 }
 
 export async function buildIndexSnapshot(
@@ -98,13 +132,15 @@ export async function buildIndexSnapshot(
   const etf = getEtfConfig(etfId);
   const strategy = getStrategyConfig(etf.strategyId);
   const candidateTargets = resolveCandidateTargets(strategy);
-  const selectedTargets = selectTargets(candidateTargets, mode, strategy.selectionTopN);
+  const earnVaults = await loadEarnVaults(candidateTargets, cacheTtlMs);
+  const runtimeTargets = applyEarnRuntimeData(candidateTargets, earnVaults);
+  const selectedTargets = selectTargets(runtimeTargets, mode, strategy.selectionTopN);
   const tokenEntries = await Promise.all(
     selectedTargets.map(async (target) => [target.id, await fetchLifiToken(target.chainId, target.toToken, cacheTtlMs)] as const)
   );
   const tokenMeta = new Map(tokenEntries);
   const now = new Date();
-  const vaults = buildVaults(etf, candidateTargets, selectedTargets, tokenMeta);
+  const vaults = buildVaults(etf, runtimeTargets, selectedTargets, tokenMeta, earnVaults);
 
   return {
     computedAt: now.toISOString(),
@@ -127,10 +163,12 @@ export async function buildTargetCatalog(cacheTtlMs: number, etfId = defaultEtfI
   const etf = getEtfConfig(etfId);
   const strategy = getStrategyConfig(etf.strategyId);
   const candidateTargets = resolveCandidateTargets(strategy);
-  const selectedTargets = selectTargets(candidateTargets, "strategy", strategy.selectionTopN);
+  const earnVaults = await loadEarnVaults(candidateTargets, cacheTtlMs);
+  const runtimeTargets = applyEarnRuntimeData(candidateTargets, earnVaults);
+  const selectedTargets = selectTargets(runtimeTargets, "strategy", strategy.selectionTopN);
   const tokenEntries = await Promise.all(
-    candidateTargets.map(async (target) => [target.id, await fetchLifiToken(target.chainId, target.toToken, cacheTtlMs)] as const)
+    runtimeTargets.map(async (target) => [target.id, await fetchLifiToken(target.chainId, target.toToken, cacheTtlMs)] as const)
   );
 
-  return buildCandidateVaultCatalog(candidateTargets, selectedTargets, new Map(tokenEntries));
+  return buildCandidateVaultCatalog(runtimeTargets, selectedTargets, new Map(tokenEntries), earnVaults);
 }
