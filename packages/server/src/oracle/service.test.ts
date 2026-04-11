@@ -8,10 +8,16 @@ import { getTargetById } from "../services/etfRegistry.js";
 import { appendValuationReport } from "./reportStore.js";
 import { buildValuationReport } from "./reporter.js";
 import { buildLifiPortfolioValuationReport, runOracleSettlementCycle } from "./service.js";
+import { replaceManagedTerms } from "../terms/store.js";
 
 async function reportStoreOptions() {
   const dir = await mkdtemp(join(tmpdir(), "liyield-oracle-service-test-"));
   return { filePath: join(dir, "oracle-reports.json") };
+}
+
+async function termStoreOptions() {
+  const dir = await mkdtemp(join(tmpdir(), "liyield-oracle-term-test-"));
+  return { filePath: join(dir, "terms.json") };
 }
 
 test("buildLifiPortfolioValuationReport maps LI.FI portfolio values onto managed positions", async () => {
@@ -154,5 +160,64 @@ test("runOracleSettlementCycle derives settlement from stored valuation reports"
   assert.equal(result.report.realizedRateBps, 666);
   assert.equal(result.published?.status, "published");
   assert.equal(result.published?.txHash, "0xsettled");
+  assert.equal(result.stored.report.termId, "TERM-7D-001");
+});
+
+test("runOracleSettlementCycle resolves the default settlement term from term registry when omitted", async () => {
+  const reportStore = await reportStoreOptions();
+  const termStore = await termStoreOptions();
+  await replaceManagedTerms(
+    [
+      {
+        termId: "TERM-7D-001",
+        sequence: 1,
+        durationDays: 7,
+        baseRateBps: 500,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-01T00:00:00.000Z",
+        maturityAt: "2026-04-08T00:00:00.000Z",
+        createdAt: "2026-04-01T00:00:00.000Z",
+        source: "scheduler",
+      },
+      {
+        termId: "TERM-7D-002",
+        sequence: 2,
+        durationDays: 7,
+        baseRateBps: 500,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-08T00:00:00.000Z",
+        maturityAt: "2026-04-15T00:00:00.000Z",
+        createdAt: "2026-04-08T00:00:00.000Z",
+        source: "scheduler",
+      },
+    ],
+    termStore
+  );
+
+  const start = await appendValuationReport(
+    buildValuationReport([{ positionId: "1", targetId: "morpho", value: "1000" }], new Date("2026-04-01T00:00:00.000Z")),
+    [],
+    reportStore
+  );
+  const end = await appendValuationReport(
+    buildValuationReport([{ positionId: "1", targetId: "morpho", value: "1050" }], new Date("2026-04-08T00:00:00.000Z")),
+    [],
+    reportStore
+  );
+
+  const result = await runOracleSettlementCycle(
+    {
+      startReportId: start.reportId,
+      endReportId: end.reportId,
+    },
+    {
+      now: () => new Date("2026-04-11T00:00:00.000Z"),
+      reportStore,
+      termStore,
+    }
+  );
+
+  assert.equal(result.report.termId, "TERM-7D-001");
+  assert.equal(result.report.realizedRateBps, 500);
   assert.equal(result.stored.report.termId, "TERM-7D-001");
 });

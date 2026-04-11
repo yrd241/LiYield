@@ -76,25 +76,40 @@ The derivatives stack should be read in two layers:
 ### Derivatives Subsystem
 
 ```mermaid
-flowchart LR
-    U[Trader] --> W[Yield Swap UI]
-    W --> QS[Quote + Risk Service]
-    QS --> YM[YieldSwapMarket.sol]
-    QS --> PX[ETF price / forward yield inputs]
+flowchart TD
+    T[Trader] -->|deposit collateral| YM[YieldSwapMarket.sol]
+    T -->|open long or short| YM
+    T -->|reduce close settle| YM
 
-    U -->|post liYIELD| YM
-    SI[SettlementIndex.sol] --> YM
+    LP[LP] -->|deposit liquidity| YM
+    YM -->|withdraw liquidity| LP
 
-    RW[Risk Watcher] --> YM
-    RW --> PX
-    RW --> LF[Liquidation Flow]
-    LF --> YM
+    TR[Treasury] -->|seed reserve| YM
+    TR -->|fund insurance| IF[Insurance Fund]
+    IF -->|backstop bad debt and payouts| YM
 
-    KP[Settlement Publisher / Keeper] --> SI
-    KP --> PX
+    RM[Risk Manager] -->|set risk and fee params| YM
+    TM[Term Manager] -->|configure term| YM
+    MO[Mark Rate Oracle] -->|update mark rate| YM
 
-    IF[Insurance / Settlement Liquidity] --> YM
+    SO[Settlement Oracle] -->|publish realized rate| SI[SettlementIndex.sol]
+    SI -->|term settlement input| YM
+
+    YM -->|lock collateral and record positions| PS[Position State]
+    YM -->|update LP NAV and open interest| MS[Market State]
+    YM -->|pay profit or absorb loss| T
 ```
+
+### YieldSwapMarket Flow
+
+This is the standalone flow for the current contract design:
+
+- Traders post `liYIELD` as collateral, open fixed-vs-floating yield positions, and later reduce, close, liquidate, or settle them in `YieldSwapMarket.sol`.
+- LPs also post `liYIELD`, but into the public liquidity pool, receiving implicit LP share accounting through `liquidityShares`.
+- Treasury still provides protocol reserve and insurance so the market can start with protocol-side backing before public LP depth is large enough.
+- `Mark Rate Oracle` updates current term mark rates for account health and early close logic.
+- `Settlement Oracle` publishes the final realized yield into `SettlementIndex.sol`, and `YieldSwapMarket.sol` consumes it for maturity settlement.
+- Positive trader PnL is paid from LP liquidity first, then protocol settlement reserve, then insurance. Trader losses and trading fees flow back into LP liquidity first, or protocol reserve when no LP capital exists.
 
 ### What Each Derivatives Module Does
 

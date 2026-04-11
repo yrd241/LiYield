@@ -17,6 +17,7 @@ import {
 import { publishSettlementOnchain, reportPositionValueOnchain, reportTargetValueOnchain } from "../oracle/onchain.js";
 import { runOracleSettlementCycle, runOracleValuationCycle } from "../oracle/service.js";
 import { getTargetById } from "../services/etfRegistry.js";
+import { ensureTermLifecycle } from "../terms/service.js";
 import type { AllocationPlan } from "../types.js";
 
 const vaultViewAbi = [
@@ -156,12 +157,21 @@ async function main() {
     transport: http(rpcUrlForChain(chainId)),
   });
   const reportStore = { filePath: join(await mkdtemp(join(tmpdir(), "liyield-oracle-scenario-")), "oracle-reports.json") };
+  const termStore = { filePath: join(await mkdtemp(join(tmpdir(), "liyield-term-scenario-")), "terms.json") };
   const plan = buildScenarioPlan();
   const target = getTargetById(plan.allocations[0].targetId);
   const publishMode = envString("LIYIELD_SCENARIO_PUBLISH_MODE", "position") as "position" | "target";
   const startBalanceUsd = envString("LIYIELD_SCENARIO_START_BALANCE_USD", "1000");
   const endBalanceUsd = envString("LIYIELD_SCENARIO_END_BALANCE_USD", "1080");
   const netFlows = envString("LIYIELD_SCENARIO_SETTLEMENT_NET_FLOWS", "0");
+  const termLifecycle = await ensureTermLifecycle({
+    store: termStore,
+    deploymentLoader: () => deployment,
+    autoConfigureOnchain: false,
+  });
+  if (!termLifecycle.activeTerm?.termId) {
+    throw new Error("no active managed term available for scenario");
+  }
 
   const keeperRun = await executeKeeperAllocationPlan(
     plan,
@@ -254,7 +264,6 @@ async function main() {
 
   const settlement = await runOracleSettlementCycle(
     {
-      termId: deployment.termLabel ?? "TERM-7D-001",
       startReportId: startValuation.stored.reportId,
       endReportId: endValuation.stored.reportId,
       netFlows,
@@ -262,6 +271,7 @@ async function main() {
     },
     {
       reportStore,
+      termStore,
       publisher: publishSettlementOnchain,
     }
   );

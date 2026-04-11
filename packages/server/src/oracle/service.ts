@@ -24,6 +24,8 @@ import {
 } from "./reporter.js";
 import { oraclePortfolioOwner } from "./onchain.js";
 import { readManagedPositionsByTarget, type VaultManagedPosition } from "../keeper/onchain.js";
+import { resolveSettlementTerm } from "../terms/service.js";
+import type { TermStoreOptions } from "../terms/store.js";
 
 export type OracleValuationDeps = {
   now?: () => Date;
@@ -38,6 +40,7 @@ export type OracleSettlementDeps = {
   now?: () => Date;
   publisher?: SettlementPublisher;
   reportStore?: OracleReportStoreOptions;
+  termStore?: TermStoreOptions;
 };
 
 export type OracleValuationCycleResult = {
@@ -155,7 +158,7 @@ function findValuationReportById(reports: StoredValuationReport[], reportId: str
 
 export async function runOracleSettlementCycle(
   input: {
-    termId: string;
+    termId?: string;
     startReportId: string;
     endReportId: string;
     netFlows?: string;
@@ -171,7 +174,12 @@ export async function runOracleSettlementCycle(
   const reports = await readValuationReports({ limit: 10_000 }, deps.reportStore);
   const start = findValuationReportById(reports, input.startReportId);
   const end = findValuationReportById(reports, input.endReportId);
-  const report = buildSettlementReport(input.termId, {
+  const resolvedTermId = input.termId ?? (await resolveSettlementTerm({ now: deps.now, store: deps.termStore }))?.termId;
+  if (!resolvedTermId) {
+    throw new Error("no managed settlement term available");
+  }
+
+  const report = buildSettlementReport(resolvedTermId, {
     startValue: totalReportValue(start.report),
     endValue: totalReportValue(end.report),
     netFlows: input.netFlows ?? "0",

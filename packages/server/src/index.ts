@@ -8,9 +8,22 @@ import { runOracleValuationCycle, startOracleScheduler } from "./oracle/service.
 import { startEarnSnapshotScheduler } from "./services/earnSnapshot.js";
 import { listEtfs } from "./services/etfRegistry.js";
 import { startAutoRefreshScheduler } from "./services/refresh.js";
+import { configureManagedTermOnchain } from "./terms/onchain.js";
+import { ensureTermLifecycle, startTermScheduler } from "./terms/service.js";
 
 startAutoRefreshScheduler();
 startEarnSnapshotScheduler();
+startTermScheduler(async () => {
+  const result = await ensureTermLifecycle({
+    autoConfigureOnchain: serverConfig.termAutoConfigureOnchainEnabled,
+    onchainConfigurer: serverConfig.termAutoConfigureOnchainEnabled ? configureManagedTermOnchain : undefined,
+  });
+  if (result.createdTerms.length > 0 || result.configuredTerms.length > 0) {
+    console.info(
+      `Term lifecycle updated: created=${result.createdTerms.length} configured=${result.configuredTerms.length}`
+    );
+  }
+});
 startKeeperScheduler(async () => {
   await reconcileStoredKeeperRuns();
   if (serverConfig.keeperPrivateKey) {

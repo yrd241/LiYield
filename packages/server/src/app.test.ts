@@ -6,6 +6,7 @@ import test from "node:test";
 
 import type { IndexSnapshot, WeightedVault } from "./types.js";
 import { createApp } from "./app.js";
+import { replaceManagedTerms } from "./terms/store.js";
 
 function vault(id: string): WeightedVault {
   return {
@@ -66,6 +67,7 @@ async function tempStorePaths() {
     keeperRunStore: { filePath: join(dir, "keeper-runs.json") },
     oracleReportStore: { filePath: join(dir, "oracle-reports.json") },
     earnSnapshotStore: { filePath: join(dir, "earn-snapshots.json") },
+    termStore: { filePath: join(dir, "terms.json") },
   };
 }
 
@@ -177,6 +179,39 @@ test("POST /api/oracle/settlement-report computes and publishes realized yield",
   assert.equal(reportsBody.reports.length, 1);
 });
 
+test("POST /api/oracle/settlement-report resolves default term from registry when termId is omitted", async () => {
+  const stores = await tempStorePaths();
+  await replaceManagedTerms(
+    [
+      {
+        termId: "TERM-7D-001",
+        sequence: 1,
+        durationDays: 7,
+        baseRateBps: 500,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-01T00:00:00.000Z",
+        maturityAt: "2026-04-08T00:00:00.000Z",
+        createdAt: "2026-04-01T00:00:00.000Z",
+        source: "scheduler",
+      },
+    ],
+    stores.termStore
+  );
+
+  const res = await createApp(stores).request("/api/oracle/settlement-report", {
+    method: "POST",
+    body: JSON.stringify({
+      startValue: "1000",
+      endValue: "1050",
+    }),
+  });
+
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { report: { termId: string; realizedRateBps: number } };
+  assert.equal(body.report.termId, "TERM-7D-001");
+  assert.equal(body.report.realizedRateBps, 500);
+});
+
 test("POST /api/oracle/auto-valuation runs the LI.FI-backed oracle valuation cycle", async () => {
   const stores = await tempStorePaths();
   const res = await createApp({
@@ -220,29 +255,32 @@ test("POST /api/oracle/settlement-from-valuations derives settlement from stored
   const stores = await tempStorePaths();
   const res = await createApp({
     ...stores,
-    oracleSettlementRunner: async (input) => ({
-      report: {
-        termId: input.termId,
-        realizedRateBps: 750,
-        startValue: "1000",
-        endValue: "1075",
-        netFlows: input.netFlows ?? "0",
-      },
-      published: { kind: "settlement", id: input.termId, value: "750", status: "published", txHash: "0xsettlement" },
-      stored: {
-        reportId: "settlement:demo",
-        reportHash: "0xhash",
-        createdAt: "2026-04-08T00:00:00.000Z",
+    oracleSettlementRunner: async (input) => {
+      const termId = input.termId ?? "TERM-7D-001";
+      return {
         report: {
-          termId: input.termId,
+          termId,
           realizedRateBps: 750,
           startValue: "1000",
           endValue: "1075",
           netFlows: input.netFlows ?? "0",
         },
-        published: { kind: "settlement", id: input.termId, value: "750", status: "published", txHash: "0xsettlement" },
-      },
-    }),
+        published: { kind: "settlement", id: termId, value: "750", status: "published", txHash: "0xsettlement" },
+        stored: {
+          reportId: "settlement:demo",
+          reportHash: "0xhash",
+          createdAt: "2026-04-08T00:00:00.000Z",
+          report: {
+            termId,
+            realizedRateBps: 750,
+            startValue: "1000",
+            endValue: "1075",
+            netFlows: input.netFlows ?? "0",
+          },
+          published: { kind: "settlement", id: termId, value: "750", status: "published", txHash: "0xsettlement" },
+        },
+      };
+    },
   }).request("/api/oracle/settlement-from-valuations", {
     method: "POST",
     body: JSON.stringify({
@@ -259,6 +297,78 @@ test("POST /api/oracle/settlement-from-valuations derives settlement from stored
   assert.equal(body.report.termId, "TERM-7D-001");
   assert.equal(body.report.realizedRateBps, 750);
   assert.equal(body.published.status, "published");
+});
+
+test("term endpoints expose lifecycle state and manual ensure", async () => {
+  const stores = await tempStorePaths();
+  const lifecycle = {
+    terms: [
+      {
+        termId: "TERM-7D-001",
+        sequence: 1,
+        durationDays: 7,
+        baseRateBps: 500,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-11T00:00:00.000Z",
+        maturityAt: "2026-04-18T00:00:00.000Z",
+        createdAt: "2026-04-11T00:00:00.000Z",
+        source: "bootstrap" as const,
+        status: "active" as const,
+      },
+    ],
+    activeTerm: {
+      termId: "TERM-7D-001",
+      sequence: 1,
+      durationDays: 7,
+      baseRateBps: 500,
+      rateScalarBps: 1000,
+      startsAt: "2026-04-11T00:00:00.000Z",
+      maturityAt: "2026-04-18T00:00:00.000Z",
+      createdAt: "2026-04-11T00:00:00.000Z",
+      source: "bootstrap" as const,
+      status: "active" as const,
+    },
+    upcomingTerm: null,
+    createdTerms: [],
+    configuredTerms: [],
+  };
+
+  const ensureRes = await createApp({
+    ...stores,
+    termLifecycleRunner: async () => lifecycle,
+  }).request("/api/admin/terms/ensure", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+
+  assert.equal(ensureRes.status, 200);
+  const ensureBody = (await ensureRes.json()) as { activeTerm: { termId: string } };
+  assert.equal(ensureBody.activeTerm.termId, "TERM-7D-001");
+
+  const activeRes = await createApp({
+    ...stores,
+    termLifecycleRunner: async () => lifecycle,
+  }).request("/api/terms/active");
+
+  assert.equal(activeRes.status, 200);
+  const activeBody = (await activeRes.json()) as { activeTerm: { termId: string } };
+  assert.equal(activeBody.activeTerm.termId, "TERM-7D-001");
+
+  const tradingRes = await createApp({
+    ...stores,
+    termLifecycleRunner: async () => lifecycle,
+  }).request("/api/terms/trading");
+
+  assert.equal(tradingRes.status, 200);
+  const tradingBody = (await tradingRes.json()) as {
+    activeTerm: { termId: string; termIdHex: `0x${string}` };
+    upcomingTerm: null;
+  };
+  assert.equal(tradingBody.activeTerm.termId, "TERM-7D-001");
+  assert.equal(
+    tradingBody.activeTerm.termIdHex,
+    "0x4916b27876bd7d3e26d8b9e33b36f95689179057cd1bacb84952f24f9f3ca95f"
+  );
 });
 
 test("POST /api/admin/earn-snapshot persists Earn data snapshots and exposes history", async () => {

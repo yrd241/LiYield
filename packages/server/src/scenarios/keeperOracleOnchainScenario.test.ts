@@ -161,7 +161,7 @@ async function runOnchainScenario(input: ScenarioInput = {}): Promise<ScenarioSu
   }
 }
 
-test("scenario: contracts, keeper, and oracle link together through on-chain adapters", { timeout: 30_000, concurrency: false }, async () => {
+test("scenario: contracts, keeper, and oracle link together through on-chain adapters", { timeout: 60_000, concurrency: false }, async () => {
   const summary = await runOnchainScenario();
 
   assert.equal(summary.keeperSummary.total, 1);
@@ -183,7 +183,7 @@ test("scenario: contracts, keeper, and oracle link together through on-chain ada
   assert.match(summary.settlementReportId, /^settlement:/);
 });
 
-test("scenario: oracle loss path marks position down and settlement clamps negative yield to zero", { timeout: 30_000, concurrency: false }, async () => {
+test("scenario: oracle loss path marks position down and settlement clamps negative yield to zero", { timeout: 60_000, concurrency: false }, async () => {
   const summary = await runOnchainScenario({
     startBalanceUsd: "1000",
     endBalanceUsd: "920",
@@ -198,7 +198,7 @@ test("scenario: oracle loss path marks position down and settlement clamps negat
   assert.equal(summary.onchainSettlementPublished, true);
 });
 
-test("scenario: target-level oracle publish updates aggregate target value while position accounting stays unchanged", { timeout: 30_000, concurrency: false }, async () => {
+test("scenario: target-level oracle publish updates aggregate target value while position accounting stays unchanged", { timeout: 60_000, concurrency: false }, async () => {
   const summary = await runOnchainScenario({
     publishMode: "target",
     startBalanceUsd: "1000",
@@ -214,7 +214,7 @@ test("scenario: target-level oracle publish updates aggregate target value while
   assert.equal(summary.onchainSettlementRateBps, 400);
 });
 
-test("scenario: multi-position oracle valuation distributes target value proportionally across on-chain positions", { timeout: 30_000, concurrency: false }, async () => {
+test("scenario: multi-position oracle valuation distributes target value proportionally across on-chain positions", { timeout: 60_000, concurrency: false }, async () => {
   const summary = await runOnchainScenario({
     allocations: ["400", "600"],
     startBalanceUsd: "1000",

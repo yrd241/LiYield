@@ -1,10 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useAccount, useReadContracts, useWriteContract, useWaitForTransactionReceipt } from "wagmi";
-import { parseUnits } from "viem";
+import { parseUnits, type Hex } from "viem";
 
-import { contracts, hasDemoDeployment, termId } from "../lib/contracts";
+import { fetchTradingTerms } from "../lib/api";
+import { contracts, hasDemoDeployment, termId as fallbackTermId } from "../lib/contracts";
 import { formatPct } from "../lib/format";
 
 type Side = "long" | "short";
@@ -16,8 +17,34 @@ export function OpenPositionForm() {
   const [side, setSide] = useState<Side>("long");
   const [notionalInput, setNotionalInput] = useState("10");
   const [collateralInput, setCollateralInput] = useState("2");
+  const [activeTermId, setActiveTermId] = useState<Hex>(fallbackTermId);
+  const [activeTermLabel, setActiveTermLabel] = useState("Demo Term");
   const { writeContractAsync, data: hash, isPending, error } = useWriteContract();
   const receipt = useWaitForTransactionReceipt({ hash });
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadTradingTerm() {
+      try {
+        const result = await fetchTradingTerms();
+        if (!cancelled && result.activeTerm) {
+          setActiveTermId(result.activeTerm.termIdHex);
+          setActiveTermLabel(result.activeTerm.termId);
+        }
+      } catch {
+        if (!cancelled) {
+          setActiveTermId(fallbackTermId);
+          setActiveTermLabel("Demo Term");
+        }
+      }
+    }
+
+    void loadTradingTerm();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const notional = useMemo(() => {
     try {
@@ -40,12 +67,12 @@ export function OpenPositionForm() {
       {
         ...contracts.yieldSwapMarket,
         functionName: "quoteFixedRateBps",
-        args: [termId, side === "long" ? 0 : 1, notional],
+        args: [activeTermId, side === "long" ? 0 : 1, notional],
       },
       {
         ...contracts.yieldSwapMarket,
         functionName: "termMarkets",
-        args: [termId],
+        args: [activeTermId],
       },
     ],
     query: {
@@ -55,7 +82,7 @@ export function OpenPositionForm() {
 
   const quotedRate = reads.data?.[0].result as bigint | undefined;
   const termMarket = reads.data?.[1].result as
-    | readonly [bigint, bigint, bigint, bigint, bigint, boolean, boolean]
+    | readonly [bigint, bigint, bigint, bigint, bigint, bigint, boolean, boolean]
     | undefined;
 
   const limitRate =
@@ -74,7 +101,7 @@ export function OpenPositionForm() {
       await writeContractAsync({
         ...contracts.yieldSwapMarket,
         functionName: "openLongYield",
-        args: [termId, collateral, notional, limitRate],
+        args: [activeTermId, collateral, notional, limitRate],
       });
       return;
     }
@@ -82,7 +109,7 @@ export function OpenPositionForm() {
     await writeContractAsync({
       ...contracts.yieldSwapMarket,
       functionName: "openShortYield",
-      args: [termId, collateral, notional, limitRate],
+      args: [activeTermId, collateral, notional, limitRate],
     });
   }
 
@@ -94,6 +121,7 @@ export function OpenPositionForm() {
           <div className="mt-1 text-sm text-white/60">
             Quote the current fixed rate from the on-chain term curve, then open a long or short yield position.
           </div>
+          <div className="mt-2 text-xs text-white/45">Active trading term: {activeTermLabel}</div>
         </div>
         <div className="flex rounded-full bg-white/5 p-1 ring-1 ring-white/10">
           {(["long", "short"] as const).map((value) => (
@@ -147,9 +175,9 @@ export function OpenPositionForm() {
             <div>Quoted fixed rate: {quotedRate !== undefined ? formatPct(Number(quotedRate) / 100) : "—"}</div>
             <div>Limit rate: {limitRate !== undefined ? formatPct(Number(limitRate) / 100) : "—"}</div>
             <div>Base rate: {termMarket ? formatPct(Number(termMarket[0]) / 100) : "—"}</div>
-            <div>Mark rate: {termMarket ? formatPct(Number(termMarket[2]) / 100) : "—"}</div>
-            <div>Long OI: {termMarket ? Number(termMarket[3]) / 1e18 : "—"}</div>
-            <div>Short OI: {termMarket ? Number(termMarket[4]) / 1e18 : "—"}</div>
+            <div>Mark rate: {termMarket ? formatPct(Number(termMarket[3]) / 100) : "—"}</div>
+            <div>Long OI: {termMarket ? Number(termMarket[4]) / 1e18 : "—"}</div>
+            <div>Short OI: {termMarket ? Number(termMarket[5]) / 1e18 : "—"}</div>
           </div>
         </div>
       </div>

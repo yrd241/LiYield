@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { z } from "zod";
+import { keccak256, toBytes } from "viem";
 
 import { defaultEtfId, serverConfig } from "./config.js";
 import { createDefaultKeeperExecutionDeps, finalizeExitDivestments } from "./keeper/adapters.js";
@@ -59,6 +60,9 @@ import { getPriceHistory, getRealtimePrice } from "./services/price.js";
 import { diffSnapshots } from "./services/rebalance.js";
 import { refreshEtfSnapshot } from "./services/refresh.js";
 import { readLastSnapshot } from "./services/snapshotFile.js";
+import { ensureTermLifecycle, listManagedTermsWithStatus, resolveSettlementTerm } from "./terms/service.js";
+import { type TermStoreOptions } from "./terms/store.js";
+import { configureManagedTermOnchain } from "./terms/onchain.js";
 
 const modeSchema = z.enum(["strategy", "equal"]).optional().default("strategy");
 const etfIdSchema = z.string().min(1).optional().default(defaultEtfId);
@@ -98,7 +102,7 @@ const valuationReportSchema = z.object({
 
 const settlementReportSchema = z.object({
   publish: z.boolean().optional().default(false),
-  termId: z.string().min(1),
+  termId: z.string().min(1).optional(),
   startValue: z.string().regex(/^\d+$/),
   endValue: z.string().regex(/^\d+$/),
   netFlows: z.string().regex(/^-?\d+$/).optional(),
@@ -113,11 +117,16 @@ const oracleAutoValuationSchema = z.object({
 
 const oracleAutoSettlementSchema = z.object({
   publish: z.boolean().optional().default(false),
-  termId: z.string().min(1),
+  termId: z.string().min(1).optional(),
   startReportId: z.string().min(1),
   endReportId: z.string().min(1),
   netFlows: z.string().regex(/^-?\d+$/).optional(),
   clampNegativeToZero: z.boolean().optional(),
+});
+
+const ensureTermsSchema = z.object({
+  forceCreateNext: z.boolean().optional().default(false),
+  configureOnchain: z.boolean().optional(),
 });
 
 export type AppDeps = {
@@ -134,6 +143,8 @@ export type AppDeps = {
   oracleReportStore?: OracleReportStoreOptions;
   earnSnapshot?: EarnSnapshotDeps;
   earnSnapshotStore?: EarnSnapshotStoreOptions;
+  termStore?: TermStoreOptions;
+  termLifecycleRunner?: typeof ensureTermLifecycle;
 };
 
 export function createApp(deps: AppDeps = {}): Hono {
@@ -155,6 +166,7 @@ export function createApp(deps: AppDeps = {}): Hono {
     (serverConfig.oraclePrivateKey || serverConfig.keeperPrivateKey ? publishSettlementOnchain : undefined);
   const oracleValuationRunner = deps.oracleValuationRunner ?? runOracleValuationCycle;
   const oracleSettlementRunner = deps.oracleSettlementRunner ?? runOracleSettlementCycle;
+  const termLifecycleRunner = deps.termLifecycleRunner ?? ensureTermLifecycle;
 
   app.use(
     "/*",
@@ -180,6 +192,8 @@ export function createApp(deps: AppDeps = {}): Hono {
 <li><a href="/api/earn/targets">/api/earn/targets</a> — <code>?etfId=${defaultEtfId}</code></li>
 <li><a href="/api/earn/vaults?chainId=8453&asset=USDC&sortBy=apy&limit=5">/api/earn/vaults</a></li>
 <li><a href="/api/earn/snapshots">/api/earn/snapshots</a> — <code>?etfId=${defaultEtfId}&limit=20</code></li>
+<li><a href="/api/terms">/api/terms</a></li>
+<li><a href="/api/terms/active">/api/terms/active</a></li>
 <li><a href="/api/etfs/${defaultEtfId}/price">/api/etfs/${defaultEtfId}/price</a></li>
 <li><code>POST /api/keeper/allocation-plan</code></li>
 <li><code>POST /api/keeper/execute-allocation-plan</code></li>
@@ -194,6 +208,7 @@ export function createApp(deps: AppDeps = {}): Hono {
 <li><code>GET /api/oracle/valuation-reports</code></li>
 <li><code>GET /api/oracle/settlement-reports</code></li>
 <li><code>POST /api/admin/earn-snapshot</code></li>
+<li><code>POST /api/admin/terms/ensure</code></li>
 </ul>
 </body></html>`);
     }
@@ -209,6 +224,9 @@ export function createApp(deps: AppDeps = {}): Hono {
         earnVaults: "/api/earn/vaults?chainId=8453&asset=USDC&sortBy=apy&limit=5",
         earnPortfolio: "/api/earn/portfolio/:address",
         earnSnapshots: `/api/earn/snapshots?etfId=${defaultEtfId}&limit=20`,
+        terms: "/api/terms",
+        activeTerms: "/api/terms/active",
+        tradingTerms: "/api/terms/trading",
         etfPrice: `/api/etfs/${defaultEtfId}/price`,
         etfPriceHistory: `/api/etfs/${defaultEtfId}/price/history`,
         keeperAllocationPlan: "POST /api/keeper/allocation-plan",
@@ -224,6 +242,7 @@ export function createApp(deps: AppDeps = {}): Hono {
         oracleValuationReports: "GET /api/oracle/valuation-reports",
         oracleSettlementReports: "GET /api/oracle/settlement-reports",
         adminEarnSnapshot: "POST /api/admin/earn-snapshot",
+        adminEnsureTerms: "POST /api/admin/terms/ensure",
       },
     });
   });
@@ -301,6 +320,42 @@ export function createApp(deps: AppDeps = {}): Hono {
     const targetId = c.req.query("targetId") ?? undefined;
     const snapshots = await readEarnDataSnapshots({ etfId, targetId, limit }, deps.earnSnapshotStore);
     return c.json({ snapshots });
+  });
+
+  app.get("/api/terms", async (c) => {
+    const terms = await listManagedTermsWithStatus({ store: deps.termStore });
+    return c.json({ terms });
+  });
+
+  app.get("/api/terms/active", async (c) => {
+    const result = await termLifecycleRunner({
+      store: deps.termStore,
+      autoConfigureOnchain: false,
+    });
+    return c.json({
+      activeTerm: result.activeTerm,
+      upcomingTerm: result.upcomingTerm,
+      terms: result.terms,
+    });
+  });
+
+  app.get("/api/terms/trading", async (c) => {
+    const result = await termLifecycleRunner({
+      store: deps.termStore,
+      autoConfigureOnchain: false,
+    });
+    const serializeTerm = (term: NonNullable<typeof result.activeTerm> | null) =>
+      term
+        ? {
+            ...term,
+            termIdHex: keccak256(toBytes(term.termId)),
+          }
+        : null;
+
+    return c.json({
+      activeTerm: serializeTerm(result.activeTerm),
+      upcomingTerm: serializeTerm(result.upcomingTerm),
+    });
   });
 
   app.get("/api/etfs/:etfId/price", async (c) => {
@@ -427,7 +482,11 @@ export function createApp(deps: AppDeps = {}): Hono {
   app.post("/api/oracle/settlement-report", adminAuth, async (c) => {
     const json = await c.req.json();
     const input = settlementReportSchema.parse(json);
-    const report = buildSettlementReport(input.termId, input);
+    const termId = input.termId ?? (await resolveSettlementTerm({ store: deps.termStore }))?.termId;
+    if (!termId) {
+      return c.json({ error: "no managed settlement term available" }, 400);
+    }
+    const report = buildSettlementReport(termId, input);
     const published = input.publish ? await publishSettlementReport(report, settlementPublisher) : null;
     const stored = await appendSettlementReport(report, published, deps.oracleReportStore);
     return c.json({ report, published, stored });
@@ -439,6 +498,7 @@ export function createApp(deps: AppDeps = {}): Hono {
     const result = await oracleSettlementRunner(input, {
       publisher: settlementPublisher,
       reportStore: deps.oracleReportStore,
+      termStore: deps.termStore,
     });
     return c.json(result);
   });
@@ -471,6 +531,19 @@ export function createApp(deps: AppDeps = {}): Hono {
       store: deps.earnSnapshot?.store ?? deps.earnSnapshotStore,
     });
     return c.json({ saved: true, snapshot });
+  });
+
+  app.post("/api/admin/terms/ensure", adminAuth, async (c) => {
+    const json = await c.req.json().catch(() => ({}));
+    const input = ensureTermsSchema.parse(json);
+    const configureOnchain = input.configureOnchain ?? serverConfig.termAutoConfigureOnchainEnabled;
+    const result = await termLifecycleRunner({
+      store: deps.termStore,
+      forceCreateNext: input.forceCreateNext,
+      autoConfigureOnchain: configureOnchain,
+      onchainConfigurer: configureOnchain ? configureManagedTermOnchain : undefined,
+    });
+    return c.json(result);
   });
 
   app.get("/api/admin/snapshot", adminAuth, async (c) => {

@@ -258,6 +258,7 @@ export const yieldSwapMarketAbi = [
     outputs: [
       { name: "baseRateBps", type: "uint256" },
       { name: "rateScalarBps", type: "uint256" },
+      { name: "maturityTimestamp", type: "uint256" },
       { name: "markRateBps", type: "uint256" },
       { name: "longOpenInterest", type: "uint256" },
       { name: "shortOpenInterest", type: "uint256" },

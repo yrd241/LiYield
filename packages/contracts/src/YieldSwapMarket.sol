@@ -37,6 +37,7 @@ contract YieldSwapMarket is AccessControl {
     struct TermMarket {
         uint256 baseRateBps;
         uint256 rateScalarBps;
+        uint256 maturityTimestamp;
         uint256 markRateBps;
         uint256 longOpenInterest;
         uint256 shortOpenInterest;
@@ -51,10 +52,19 @@ contract YieldSwapMarket is AccessControl {
     error SettlementNotAvailable();
     error InsufficientSettlementLiquidity();
     error TermNotConfigured();
+    error TermMatured();
+    error TermNotMatured();
     error RateSlippage();
     error MarkRateNotAvailable();
     error PositionNotLiquidatable();
     error InvalidLiquidationSize();
+    error InvalidReductionSize();
+    error NotPositionOwner();
+    error InsufficientCollateralForReduction();
+    error InvalidLiquidityAmount();
+    error InsufficientLiquidityShares();
+    error LiquidityWithdrawalLocked();
+    error LiquidityWithdrawalCooldownActive();
 
     IERC20 public immutable liToken;
     SettlementIndex public immutable settlementIndex;
@@ -62,15 +72,23 @@ contract YieldSwapMarket is AccessControl {
     uint256 public constant BPS = 10_000;
 
     uint256 public nextPositionId;
+    uint256 public totalOpenInterest;
+    uint256 public lpLiquidityAssets;
+    uint256 public totalLiquidityShares;
     uint256 public settlementLiquidity;
     uint256 public insuranceFundBalance;
     uint256 public maintenanceMarginBps = 1_500;
     uint256 public liquidationPenaltyBps = 500;
     uint256 public maxLiquidationPortionBps = 5_000;
+    uint256 public openPositionFeeBps;
+    uint256 public closePositionFeeBps;
+    uint256 public liquidityWithdrawalCooldown;
 
     mapping(uint256 positionId => Position position) public positions;
     mapping(address user => uint256 amount) public collateralBalance;
     mapping(address user => uint256 amount) public lockedCollateral;
+    mapping(address user => uint256 amount) public liquidityShares;
+    mapping(address user => uint256 timestamp) public lastLiquidityDepositAt;
     mapping(bytes32 termId => TermMarket market) public termMarkets;
     mapping(address user => mapping(bytes32 termId => uint256[] positionIds)) private userTermPositionIds;
 
@@ -78,12 +96,24 @@ contract YieldSwapMarket is AccessControl {
     event CollateralWithdrawn(address indexed user, uint256 amount);
     event SettlementLiquiditySeeded(uint256 amount);
     event InsuranceFunded(uint256 amount);
-    event TermConfigured(bytes32 indexed termId, uint256 baseRateBps, uint256 rateScalarBps);
+    event LiquidityDeposited(address indexed user, uint256 assets, uint256 shares);
+    event LiquidityWithdrawn(address indexed user, uint256 assets, uint256 shares);
+    event TermConfigured(
+        bytes32 indexed termId,
+        uint256 baseRateBps,
+        uint256 rateScalarBps,
+        uint256 maturityTimestamp
+    );
     event MarkRateUpdated(bytes32 indexed termId, uint256 markRateBps);
     event RiskParametersUpdated(
         uint256 maintenanceMarginBps,
         uint256 liquidationPenaltyBps,
         uint256 maxLiquidationPortionBps
+    );
+    event FeeParametersUpdated(
+        uint256 openPositionFeeBps,
+        uint256 closePositionFeeBps,
+        uint256 liquidityWithdrawalCooldown
     );
     event PositionOpened(
         uint256 indexed positionId,
@@ -107,6 +137,14 @@ contract YieldSwapMarket is AccessControl {
         uint256 markRateBps,
         int256 pnl,
         uint256 penaltyAmount,
+        uint256 remainingNotional
+    );
+    event PositionReduced(
+        uint256 indexed positionId,
+        address indexed user,
+        uint256 closedNotional,
+        uint256 markRateBps,
+        int256 pnl,
         uint256 remainingNotional
     );
 
@@ -133,6 +171,68 @@ contract YieldSwapMarket is AccessControl {
         liToken.safeTransferFrom(msg.sender, address(this), amount);
         collateralBalance[msg.sender] += amount;
         emit CollateralDeposited(msg.sender, amount);
+    }
+
+    function convertToLiquidityShares(uint256 assets) public view returns (uint256) {
+        if (assets == 0) {
+            return 0;
+        }
+        if (totalLiquidityShares == 0 || lpLiquidityAssets == 0) {
+            return assets;
+        }
+        return (assets * totalLiquidityShares) / lpLiquidityAssets;
+    }
+
+    function convertToLiquidityAssets(uint256 shares) public view returns (uint256) {
+        if (shares == 0) {
+            return 0;
+        }
+        if (totalLiquidityShares == 0 || lpLiquidityAssets == 0) {
+            return shares;
+        }
+        return (shares * lpLiquidityAssets) / totalLiquidityShares;
+    }
+
+    function depositLiquidity(uint256 assets) external returns (uint256 shares) {
+        if (assets == 0) {
+            revert InvalidLiquidityAmount();
+        }
+
+        shares = convertToLiquidityShares(assets);
+        if (shares == 0) {
+            revert InvalidLiquidityAmount();
+        }
+
+        liToken.safeTransferFrom(msg.sender, address(this), assets);
+        lpLiquidityAssets += assets;
+        totalLiquidityShares += shares;
+        liquidityShares[msg.sender] += shares;
+        lastLiquidityDepositAt[msg.sender] = block.timestamp;
+
+        emit LiquidityDeposited(msg.sender, assets, shares);
+    }
+
+    function withdrawLiquidity(uint256 shares) external returns (uint256 assets) {
+        if (shares == 0) {
+            revert InvalidLiquidityAmount();
+        }
+        if (shares > liquidityShares[msg.sender]) {
+            revert InsufficientLiquidityShares();
+        }
+        if (totalOpenInterest > 0) {
+            revert LiquidityWithdrawalLocked();
+        }
+        if (block.timestamp < lastLiquidityDepositAt[msg.sender] + liquidityWithdrawalCooldown) {
+            revert LiquidityWithdrawalCooldownActive();
+        }
+
+        assets = convertToLiquidityAssets(shares);
+        liquidityShares[msg.sender] -= shares;
+        totalLiquidityShares -= shares;
+        lpLiquidityAssets -= assets;
+        liToken.safeTransfer(msg.sender, assets);
+
+        emit LiquidityWithdrawn(msg.sender, assets, shares);
     }
 
     function withdrawCollateral(uint256 amount) external {
@@ -173,17 +273,37 @@ contract YieldSwapMarket is AccessControl {
         );
     }
 
+    function setFeeParameters(
+        uint256 openPositionFeeBps_,
+        uint256 closePositionFeeBps_,
+        uint256 liquidityWithdrawalCooldown_
+    ) external onlyRole(RISK_MANAGER_ROLE) {
+        openPositionFeeBps = openPositionFeeBps_;
+        closePositionFeeBps = closePositionFeeBps_;
+        liquidityWithdrawalCooldown = liquidityWithdrawalCooldown_;
+
+        emit FeeParametersUpdated(
+            openPositionFeeBps_,
+            closePositionFeeBps_,
+            liquidityWithdrawalCooldown_
+        );
+    }
+
     function configureTerm(
         bytes32 termId,
         uint256 baseRateBps,
         uint256 rateScalarBps
     ) external onlyRole(TERM_MANAGER_ROLE) {
-        TermMarket storage termMarket = termMarkets[termId];
-        termMarket.baseRateBps = baseRateBps;
-        termMarket.rateScalarBps = rateScalarBps;
-        termMarket.isConfigured = true;
+        _configureTerm(termId, baseRateBps, rateScalarBps, 0);
+    }
 
-        emit TermConfigured(termId, baseRateBps, rateScalarBps);
+    function configureTermWithMaturity(
+        bytes32 termId,
+        uint256 baseRateBps,
+        uint256 rateScalarBps,
+        uint256 maturityTimestamp
+    ) external onlyRole(TERM_MANAGER_ROLE) {
+        _configureTerm(termId, baseRateBps, rateScalarBps, maturityTimestamp);
     }
 
     function updateMarkRate(bytes32 termId, uint256 markRateBps) external onlyRole(MARK_RATE_ORACLE_ROLE) {
@@ -196,6 +316,19 @@ contract YieldSwapMarket is AccessControl {
         termMarket.hasMarkRate = true;
 
         emit MarkRateUpdated(termId, markRateBps);
+    }
+
+    function reducePosition(uint256 positionId, uint256 closeNotional) external {
+        _reducePosition(positionId, closeNotional, msg.sender);
+    }
+
+    function closePosition(uint256 positionId) external {
+        Position storage position = positions[positionId];
+        if (position.owner == address(0)) {
+            revert InvalidPosition();
+        }
+
+        _reducePosition(positionId, position.notional, msg.sender);
     }
 
     function quoteFixedRateBps(bytes32 termId, Side side, uint256 notional)
@@ -212,7 +345,7 @@ contract YieldSwapMarket is AccessControl {
         int256 tradeSkew = side == Side.LongYield ? int256(notional) : -int256(notional);
         int256 postTradeSkew = openInterestSkew + tradeSkew;
 
-        uint256 effectiveLiquidity = settlementLiquidity + insuranceFundBalance;
+        uint256 effectiveLiquidity = lpLiquidityAssets + settlementLiquidity + insuranceFundBalance;
         if (effectiveLiquidity == 0) {
             effectiveLiquidity = 1;
         }
@@ -322,6 +455,7 @@ contract YieldSwapMarket is AccessControl {
         } else {
             termMarket.shortOpenInterest -= closeNotional;
         }
+        totalOpenInterest -= closeNotional;
 
         if (position.notional == 0) {
             position.settled = true;
@@ -345,6 +479,11 @@ contract YieldSwapMarket is AccessControl {
         }
         if (position.settled) {
             revert AlreadySettled();
+        }
+
+        TermMarket memory termMarket = termMarkets[position.termId];
+        if (termMarket.maturityTimestamp != 0 && block.timestamp < termMarket.maturityTimestamp) {
+            revert TermNotMatured();
         }
 
         (uint256 realizedRateBps,, bool isSet) = settlementIndex.getSettlement(position.termId);
@@ -379,16 +518,15 @@ contract YieldSwapMarket is AccessControl {
                 ? position.collateralAmount
                 : pnlMagnitude;
             collateralBalance[position.owner] -= loss;
-            settlementLiquidity += loss;
+            _allocateNegativePnl(loss);
             signedPnl = -int256(loss);
         }
-
-        TermMarket storage termMarket = termMarkets[position.termId];
         if (position.side == Side.LongYield) {
-            termMarket.longOpenInterest -= position.notional;
+            termMarkets[position.termId].longOpenInterest -= position.notional;
         } else {
-            termMarket.shortOpenInterest -= position.notional;
+            termMarkets[position.termId].shortOpenInterest -= position.notional;
         }
+        totalOpenInterest -= position.notional;
 
         emit PositionSettled(positionId, position.owner, signedPnl, realizedRateBps);
     }
@@ -400,7 +538,8 @@ contract YieldSwapMarket is AccessControl {
         uint256 notional,
         uint256 rateLimitBps
     ) internal returns (uint256 positionId) {
-        if (availableCollateral(msg.sender) < collateralAmount) {
+        uint256 feeAmount = (notional * openPositionFeeBps) / BPS;
+        if (availableCollateral(msg.sender) < collateralAmount + feeAmount) {
             revert InsufficientAvailableCollateral();
         }
 
@@ -413,8 +552,15 @@ contract YieldSwapMarket is AccessControl {
         }
 
         TermMarket storage termMarket = termMarkets[termId];
+        if (_isTermMatured(termMarket)) {
+            revert TermMatured();
+        }
 
         positionId = nextPositionId++;
+        if (feeAmount > 0) {
+            collateralBalance[msg.sender] -= feeAmount;
+            _allocateNegativePnl(feeAmount);
+        }
         lockedCollateral[msg.sender] += collateralAmount;
         positions[positionId] = Position({
             owner: msg.sender,
@@ -432,6 +578,7 @@ contract YieldSwapMarket is AccessControl {
         } else {
             termMarket.shortOpenInterest += notional;
         }
+        totalOpenInterest += notional;
 
         emit PositionOpened(
             positionId,
@@ -478,7 +625,7 @@ contract YieldSwapMarket is AccessControl {
         uint256 absorbedLoss = loss > collateralBalance[owner_] ? collateralBalance[owner_] : loss;
 
         collateralBalance[owner_] -= absorbedLoss;
-        settlementLiquidity += absorbedLoss;
+        _allocateNegativePnl(absorbedLoss);
 
         uint256 shortfall = loss - absorbedLoss;
         if (shortfall == 0) {
@@ -512,13 +659,124 @@ contract YieldSwapMarket is AccessControl {
     }
 
     function _allocatePositivePnl(uint256 amount) internal {
-        uint256 settlementShare = amount > settlementLiquidity ? settlementLiquidity : amount;
+        uint256 lpShare = amount > lpLiquidityAssets ? lpLiquidityAssets : amount;
+        lpLiquidityAssets -= lpShare;
+
+        uint256 protocolShare = amount - lpShare;
+        uint256 settlementShare = protocolShare > settlementLiquidity ? settlementLiquidity : protocolShare;
         settlementLiquidity -= settlementShare;
 
-        uint256 insuranceShare = amount - settlementShare;
+        uint256 insuranceShare = protocolShare - settlementShare;
         if (insuranceShare > insuranceFundBalance) {
             revert InsufficientSettlementLiquidity();
         }
         insuranceFundBalance -= insuranceShare;
+    }
+
+    function _allocateNegativePnl(uint256 amount) internal {
+        if (amount == 0) {
+            return;
+        }
+
+        if (totalLiquidityShares > 0 && lpLiquidityAssets > 0) {
+            lpLiquidityAssets += amount;
+            return;
+        }
+
+        settlementLiquidity += amount;
+    }
+
+    function _configureTerm(
+        bytes32 termId,
+        uint256 baseRateBps,
+        uint256 rateScalarBps,
+        uint256 maturityTimestamp
+    ) internal {
+        TermMarket storage termMarket = termMarkets[termId];
+        termMarket.baseRateBps = baseRateBps;
+        termMarket.rateScalarBps = rateScalarBps;
+        termMarket.maturityTimestamp = maturityTimestamp;
+        termMarket.isConfigured = true;
+
+        emit TermConfigured(termId, baseRateBps, rateScalarBps, maturityTimestamp);
+    }
+
+    function _reducePosition(uint256 positionId, uint256 closeNotional, address caller) internal {
+        Position storage position = positions[positionId];
+        if (position.owner == address(0)) {
+            revert InvalidPosition();
+        }
+        if (position.owner != caller) {
+            revert NotPositionOwner();
+        }
+        if (position.settled) {
+            revert AlreadySettled();
+        }
+        if (closeNotional == 0 || closeNotional > position.notional) {
+            revert InvalidReductionSize();
+        }
+
+        TermMarket storage termMarket = termMarkets[position.termId];
+        if (_isTermMatured(termMarket)) {
+            revert TermMatured();
+        }
+        if (!termMarket.hasMarkRate) {
+            revert MarkRateNotAvailable();
+        }
+
+        uint256 markRateBps = termMarket.markRateBps;
+        uint256 collateralShare = (position.collateralAmount * closeNotional) / position.notional;
+        uint256 remainingLockedCollateral = lockedCollateral[position.owner] - collateralShare;
+        uint256 feeAmount = (closeNotional * closePositionFeeBps) / BPS;
+        if (feeAmount > 0 && feeAmount > collateralBalance[position.owner] - remainingLockedCollateral) {
+            revert InsufficientAvailableCollateral();
+        }
+        int256 signedPnl = _getMarkedPnlForSlice(position, markRateBps, closeNotional);
+
+        if (signedPnl > 0) {
+            _allocatePositivePnl(uint256(signedPnl));
+            collateralBalance[position.owner] += uint256(signedPnl);
+        } else if (signedPnl < 0) {
+            uint256 loss = uint256(-signedPnl);
+            if (loss > collateralBalance[position.owner] - remainingLockedCollateral) {
+                revert InsufficientCollateralForReduction();
+            }
+
+            collateralBalance[position.owner] -= loss;
+            _allocateNegativePnl(loss);
+        }
+
+        if (feeAmount > 0) {
+            collateralBalance[position.owner] -= feeAmount;
+            _allocateNegativePnl(feeAmount);
+        }
+
+        lockedCollateral[position.owner] -= collateralShare;
+        position.collateralAmount -= collateralShare;
+        position.notional -= closeNotional;
+
+        if (position.side == Side.LongYield) {
+            termMarket.longOpenInterest -= closeNotional;
+        } else {
+            termMarket.shortOpenInterest -= closeNotional;
+        }
+        totalOpenInterest -= closeNotional;
+
+        if (position.notional == 0) {
+            position.settled = true;
+        }
+
+        emit PositionReduced(
+            positionId,
+            position.owner,
+            closeNotional,
+            markRateBps,
+            signedPnl,
+            position.notional
+        );
+    }
+
+    function _isTermMatured(TermMarket storage termMarket) internal view returns (bool) {
+        return termMarket.maturityTimestamp != 0 && block.timestamp >= termMarket.maturityTimestamp;
     }
 }

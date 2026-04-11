@@ -149,6 +149,24 @@ export const serverConfig = {
   oracleAutoPublishEnabled: process.env.LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED === "true",
   /** Default publish mode for oracle valuation cycles. */
   oraclePublishMode: (process.env.LIYIELD_ORACLE_PUBLISH_MODE ?? "position") as "position" | "target",
+  /** Enable automatic term lifecycle management. */
+  termSchedulerEnabled: process.env.LIYIELD_TERM_SCHEDULER_ENABLED !== "false",
+  /** Term lifecycle scheduler cadence in milliseconds. Default: 1 hour. */
+  termSchedulerIntervalMs: Number(process.env.LIYIELD_TERM_SCHEDULER_INTERVAL_MS) || 60 * 60 * 1000,
+  /** Initial delay before the first term lifecycle check. Default: 30 seconds. */
+  termSchedulerInitialDelayMs: Number(process.env.LIYIELD_TERM_SCHEDULER_INITIAL_DELAY_MS) || 30 * 1000,
+  /** Default term duration in days. */
+  termDurationDays: Number(process.env.LIYIELD_TERM_DURATION_DAYS) || 7,
+  /** How far ahead of maturity a next term should be prepared. Default: 24 hours. */
+  termRolloverLeadMs: Number(process.env.LIYIELD_TERM_ROLLOVER_LEAD_MS) || 24 * 60 * 60 * 1000,
+  /** Default term base fixed rate used for new term creation. */
+  termBaseRateBps: Number(process.env.LIYIELD_TERM_BASE_RATE_BPS) || 500,
+  /** Default term rate scalar used for new term creation. */
+  termRateScalarBps: Number(process.env.LIYIELD_TERM_RATE_SCALAR_BPS) || 1000,
+  /** Private key used for on-chain term configuration. Falls back to keeper key when unset. */
+  termManagerPrivateKey: process.env.LIYIELD_TERM_MANAGER_PRIVATE_KEY ?? "",
+  /** When true, active terms are configured on-chain automatically. */
+  termAutoConfigureOnchainEnabled: process.env.LIYIELD_TERM_AUTO_CONFIGURE_ONCHAIN_ENABLED === "true",
 };
 
 export function rpcUrlForChain(chainId: number): string {

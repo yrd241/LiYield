@@ -76,25 +76,40 @@ Swap 的典型结构是：
 ### 衍生品子系统
 
 ```mermaid
-flowchart LR
-    U[交易用户] --> W[Yield Swap UI]
-    W --> QS[报价与风控服务]
-    QS --> YM[YieldSwapMarket.sol]
-    QS --> PX[ETF price / forward yield 输入]
+flowchart TD
+    T[交易者] -->|存入抵押物| YM[YieldSwapMarket.sol]
+    T -->|开多或开空| YM
+    T -->|减仓 平仓 结算| YM
 
-    U -->|抵押 liYIELD| YM
-    SI[SettlementIndex.sol] --> YM
+    LP[流动性提供者] -->|存入流动性| YM
+    YM -->|提取流动性| LP
 
-    RW[Risk Watcher] --> YM
-    RW --> PX
-    RW --> LF[Liquidation Flow]
-    LF --> YM
+    TR[协议 Treasury] -->|注入结算储备| YM
+    TR -->|注入保险金| IF[Insurance Fund]
+    IF -->|兜底坏账和赔付| YM
 
-    KP[Settlement Publisher / Keeper] --> SI
-    KP --> PX
+    RM[风控管理者] -->|设置风控和费率参数| YM
+    TM[Term 管理者] -->|配置 term| YM
+    MO[Mark Rate Oracle] -->|更新盯市利率| YM
 
-    IF[Insurance / Settlement Liquidity] --> YM
+    SO[Settlement Oracle] -->|发布最终收益率| SI[SettlementIndex.sol]
+    SI -->|提供 term 结算输入| YM
+
+    YM -->|锁定抵押物并记录仓位| PS[仓位状态]
+    YM -->|更新 LP 净值和未平仓量| MS[市场状态]
+    YM -->|向交易者赔付或吸收亏损| T
 ```
+
+### YieldSwapMarket 单独流程
+
+这张图只描述当前合约真实支持的 `YieldSwapMarket` 资金和状态流转：
+
+- 交易者把 `liYIELD` 作为抵押物存进 `YieldSwapMarket.sol`，然后开 fixed-vs-floating 的收益率仓位，并在之后减仓、平仓、被清算或到期结算。
+- LP 也存入 `liYIELD`，但进入的是公开流动性池，内部通过 `liquidityShares` 做份额记账。
+- 协议 Treasury 继续提供 settlement reserve 和 insurance，保证市场在公开 LP 深度不足时也能启动。
+- `Mark Rate Oracle` 负责更新当前 term 的盯市利率，用于健康度、主动减仓和平仓。
+- `Settlement Oracle` 把 term 最终 realized yield 写入 `SettlementIndex.sol`，再由 `YieldSwapMarket.sol` 读取并完成到期结算。
+- 交易者盈利时，资金先从 LP 流动性扣减，再扣协议 settlement reserve，最后动用 insurance。交易者亏损和交易手续费则优先回流 LP 流动性；如果当前没有 LP 资金，则回流协议 reserve。
 
 ### 各个衍生品模块做什么
 

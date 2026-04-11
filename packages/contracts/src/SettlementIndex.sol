@@ -9,6 +9,7 @@ contract SettlementIndex is AccessControl {
     bytes32 public constant SETTLEMENT_ORACLE_ROLE = keccak256("SETTLEMENT_ORACLE_ROLE");
 
     error ZeroAddress();
+    error SettlementAlreadySet();
 
     struct Settlement {
         uint256 realizedRateBps;
@@ -30,6 +31,10 @@ contract SettlementIndex is AccessControl {
     }
 
     function setSettlement(bytes32 termId, uint256 realizedRateBps) external onlyRole(SETTLEMENT_ORACLE_ROLE) {
+        if (settlements[termId].isSet) {
+            revert SettlementAlreadySet();
+        }
+
         settlements[termId] = Settlement({
             realizedRateBps: realizedRateBps,
             publishedAt: block.timestamp,
