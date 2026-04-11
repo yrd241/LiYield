@@ -546,7 +546,7 @@ cd packages/server && npm install && npm run dev
 - Server 启动时会拉起独立的 Earn snapshot scheduler
 - 默认每 15 分钟采集一次所有已配置 ETF 的候选 Earn targets
 - 每条快照会记录 `targetId`、链、协议、market、APY、7d APY、TVL、LP price、是否可交易、是否被策略选中、权重和排名
-- 当前落盘方式是本地 JSON 文件，后续生产环境应替换为数据库或时序存储
+- 当前默认落盘方式是 SQLite；后续生产环境可再迁移到 Postgres 或时序数据库
 - `POST /api/admin/earn-snapshot` 可手动触发一次采集，`GET /api/earn/snapshots` 可查询历史快照
 
 当前 keeper 执行方式：
@@ -554,7 +554,7 @@ cd packages/server && npm install && npm run dev
 - 支持真实链上 adapter：keeper 可读取 vault idle assets、调用 `LiYieldVault.deployToTargetWithPosition`、提交 LI.FI `transactionRequest`
 - 支持 exit route reconciliation：keeper 会根据 LI.FI status 完成后，再调用 vault `recordPositionDivestment`
 - 支持自动 scheduler：可按固定周期执行 keeper cycle，也可通过 `POST /api/keeper/execute-rebalance` 手动触发
-- 当前 run / reconcile / report 持久化仍然是本地 JSON，生产环境应替换为数据库和分布式锁
+- 当前 run / reconcile / report 持久化默认使用 SQLite，生产环境应再补数据库高可用和分布式锁
 
 当前 oracle 执行方式：
 
@@ -563,7 +563,7 @@ cd packages/server && npm install && npm run dev
 - 支持自动 scheduler：可按固定周期生成 valuation report，并可选自动上链发布
 - 支持独立 market oracle scheduler：可按 1 小时周期计算 active term 的 `markRateBps` 和 ETF 抵押物 USD price，并可选自动上链发布到 `YieldSwapMarket`
 - 支持基于历史 valuation report 直接生成 settlement report，也可通过 `POST /api/oracle/settlement-from-valuations` 手动触发
-- 当前 report 持久化仍然是本地 JSON，生产环境应替换为数据库，并补签名、quorum 和 dispute 机制
+- 当前 report 持久化默认使用 SQLite，生产环境应再补数据库高可用、签名、quorum 和 dispute 机制
 
 Server 的职责：
 
@@ -578,7 +578,7 @@ Server 的职责：
 - 自动读取上次 snapshot，生成 exit / enter 调仓任务
 - 对已提交的 LI.FI route 做 status reconciliation，并在 exit 完成后更新 vault deployed accounting
 - 生成 oracle valuation report 和 settlement report
-- 本地 JSON 保存 keeper runs 和 oracle reports，方便调试、回放和后续接数据库
+- 默认使用 SQLite 保存 keeper runs、oracle reports、Earn snapshots、managed terms、ETF snapshots 和 price history，方便调试、回放和后续迁移
 - 比较历史快照和当前目标，判断是否需要再平衡
 
 ## 合约 (`packages/contracts`)
@@ -620,7 +620,7 @@ forge test
 
 - 从前端发起真实的 deposit / redeem 交易
 - 基于真实持仓和市场价值的实时 NAV / 历史价格
-- 生产数据库，当前 keeper runs 和 oracle reports 使用本地 JSON 文件
+- 生产级数据库拓扑、备份和高可用；当前默认是本地 SQLite
 - 比 LI.FI portfolio 更强的多链 oracle 校验、oracle 签名报告、quorum 和 dispute window
 - Yield Swap 生产级风控机制
 

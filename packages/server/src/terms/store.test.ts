@@ -8,7 +8,7 @@ import { readManagedTerms, replaceManagedTerms, upsertManagedTerm } from "./stor
 
 async function tempStore() {
   const dir = await mkdtemp(join(tmpdir(), "liyield-terms-store-"));
-  return { filePath: join(dir, "terms.json") };
+  return { filePath: join(dir, "terms.sqlite") };
 }
 
 test("upsertManagedTerm stores and updates records by termId", async () => {

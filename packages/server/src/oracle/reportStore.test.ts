@@ -14,7 +14,7 @@ import {
 
 async function storeOptions() {
   const dir = await mkdtemp(join(tmpdir(), "liyield-oracle-store-test-"));
-  return { filePath: join(dir, "oracle-reports.json") };
+  return { filePath: join(dir, "oracle-reports.sqlite") };
 }
 
 test("oracle report store persists valuation reports with hashes", async () => {

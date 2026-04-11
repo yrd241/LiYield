@@ -524,7 +524,7 @@ Current price recording behavior:
 - A separate Earn snapshot scheduler also starts on server boot.
 - By default it records configured ETF candidate Earn targets every 15 minutes.
 - Each Earn snapshot stores `targetId`, chain, protocol, market, APY, 7d APY, TVL, LP price, transaction capability, strategy selection, weight, and rank.
-- The current persistence layer is local JSON; production should replace the store with a database or time-series backend.
+- The current persistence layer is SQLite; production can later migrate to Postgres and/or a time-series backend if needed.
 - `POST /api/admin/refresh` remains available for manual refreshes.
 - The keeper can also run as a real on-chain scheduler, source vault idle assets, submit LI.FI `transactionRequest`s, and reconcile completed exit routes back into vault accounting.
 - A separate oracle scheduler can consume LI.FI Earn portfolio positions, build valuation reports, and optionally publish position / target values on-chain.
@@ -543,7 +543,7 @@ Server responsibilities:
 - Reconcile submitted LI.FI routes and finalize exit-side vault divestment accounting.
 - Build oracle valuation reports from LI.FI Earn portfolio positions, derive settlement from stored valuations, and optionally publish both on-chain.
 - Compute hourly market oracle updates for `YieldSwapMarket`, including `markRateBps` and ETF collateral USD price.
-- Store keeper runs and oracle reports in local JSON for debugging, replay, and later database migration.
+- Store keeper runs, oracle reports, Earn snapshots, managed terms, ETF snapshots, and price history in SQLite for debugging, replay, and deterministic local testing.
 - Compare stored snapshots with current targets to decide whether rebalancing is needed.
 
 ## Contracts (`packages/contracts`)
@@ -585,7 +585,7 @@ Not implemented yet:
 
 - user deposit / redeem transactions wired from the UI
 - real treasury accounting and market-backed live NAV history
-- production database; keeper runs and oracle reports currently use local JSON files
+- production-grade database topology, replication, and backup; the current default is local SQLite
 - richer multichain oracle verification beyond LI.FI portfolio data, oracle signed reports, quorum, and dispute windows
 - production-grade Yield Swap risk controls
 

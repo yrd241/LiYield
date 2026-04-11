@@ -1,59 +1,54 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
-
 import { serverConfig } from "../config.js";
 import type { EarnDataSnapshot } from "../types.js";
-import { dataPath } from "./dataDir.js";
+import { type SqliteStoreOptions, withSqlite } from "./sqlite.js";
 
-export type EarnSnapshotStoreOptions = {
-  filePath?: string;
+export type EarnSnapshotStoreOptions = SqliteStoreOptions & {
   maxSnapshotsPerEtf?: number;
 };
 
-type EarnSnapshotsFile = {
-  snapshots: EarnDataSnapshot[];
-};
-
-function storePath(options: EarnSnapshotStoreOptions = {}): string {
-  return options.filePath ?? dataPath("earn-snapshots.json");
-}
-
-async function readFileState(options: EarnSnapshotStoreOptions = {}): Promise<EarnSnapshotsFile> {
-  try {
-    const raw = await readFile(storePath(options), "utf8");
-    return JSON.parse(raw) as EarnSnapshotsFile;
-  } catch {
-    return { snapshots: [] };
-  }
-}
-
-function trimSnapshots(state: EarnSnapshotsFile, etfId: string, maxSnapshotsPerEtf: number): EarnSnapshotsFile {
-  if (maxSnapshotsPerEtf <= 0) return state;
-
-  const etfSnapshots = state.snapshots.filter((snapshot) => snapshot.etfId === etfId);
-  if (etfSnapshots.length <= maxSnapshotsPerEtf) return state;
-
-  const dropCount = etfSnapshots.length - maxSnapshotsPerEtf;
-  const snapshotIdsToDrop = new Set(etfSnapshots.slice(0, dropCount).map((snapshot) => snapshot.snapshotId));
-  return {
-    snapshots: state.snapshots.filter((snapshot) => !snapshotIdsToDrop.has(snapshot.snapshotId)),
-  };
-}
-
-async function writeFileState(state: EarnSnapshotsFile, options: EarnSnapshotStoreOptions = {}): Promise<void> {
-  const filePath = storePath(options);
-  await mkdir(dirname(filePath), { recursive: true });
-  await writeFile(filePath, JSON.stringify(state, null, 2), "utf8");
+function initEarnSnapshotTable(options: EarnSnapshotStoreOptions = {}): void {
+  withSqlite((db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS earn_snapshots (
+        snapshot_id TEXT PRIMARY KEY,
+        etf_id TEXT NOT NULL,
+        computed_at TEXT NOT NULL,
+        payload TEXT NOT NULL
+      )
+    `);
+  }, options);
 }
 
 export async function appendEarnDataSnapshot(
   snapshot: EarnDataSnapshot,
   options: EarnSnapshotStoreOptions = {}
 ): Promise<EarnDataSnapshot> {
-  const state = await readFileState(options);
-  state.snapshots.push(snapshot);
-  const trimmed = trimSnapshots(state, snapshot.etfId, options.maxSnapshotsPerEtf ?? serverConfig.earnSnapshotHistoryLimit);
-  await writeFileState(trimmed, options);
+  initEarnSnapshotTable(options);
+  withSqlite((db) => {
+    db.prepare(
+      `
+        INSERT INTO earn_snapshots (snapshot_id, etf_id, computed_at, payload)
+        VALUES (?, ?, ?, ?)
+      `
+    ).run(snapshot.snapshotId, snapshot.etfId, snapshot.computedAt, JSON.stringify(snapshot));
+
+    const maxSnapshotsPerEtf = options.maxSnapshotsPerEtf ?? serverConfig.earnSnapshotHistoryLimit;
+    if (maxSnapshotsPerEtf > 0) {
+      db.prepare(
+        `
+          DELETE FROM earn_snapshots
+          WHERE etf_id = ?
+            AND snapshot_id NOT IN (
+              SELECT snapshot_id
+              FROM earn_snapshots
+              WHERE etf_id = ?
+              ORDER BY computed_at DESC, rowid DESC
+              LIMIT ?
+            )
+        `
+      ).run(snapshot.etfId, snapshot.etfId, maxSnapshotsPerEtf);
+    }
+  }, options);
   return snapshot;
 }
 
@@ -61,13 +56,35 @@ export async function readEarnDataSnapshots(
   input: { etfId?: string; targetId?: string; limit?: number } = {},
   options: EarnSnapshotStoreOptions = {}
 ): Promise<EarnDataSnapshot[]> {
-  const state = await readFileState(options);
-  const filtered = state.snapshots.filter((snapshot) => {
-    if (input.etfId && snapshot.etfId !== input.etfId) return false;
-    if (input.targetId && !snapshot.vaults.some((vault) => vault.targetId === input.targetId)) return false;
-    return true;
-  });
-  const newestFirst = filtered.slice().reverse();
-  if (!input.limit || input.limit <= 0) return newestFirst;
-  return newestFirst.slice(0, input.limit);
+  initEarnSnapshotTable(options);
+  return withSqlite((db) => {
+    const where = input.etfId ? "WHERE etf_id = ?" : "";
+    const sqlLimit = !input.targetId && input.limit && input.limit > 0 ? "LIMIT ?" : "";
+    const stmt = db.prepare(
+      `
+        SELECT payload
+        FROM earn_snapshots
+        ${where}
+        ORDER BY computed_at DESC, rowid DESC
+        ${sqlLimit}
+      `
+    );
+    const rows = input.etfId
+      ? !input.targetId && input.limit && input.limit > 0
+        ? stmt.all(input.etfId, input.limit)
+        : stmt.all(input.etfId)
+      : !input.targetId && input.limit && input.limit > 0
+        ? stmt.all(input.limit)
+        : stmt.all();
+
+    const filtered = rows
+      .map((row) => JSON.parse(String(row.payload)) as EarnDataSnapshot)
+      .filter((snapshot) => {
+        if (input.targetId && !snapshot.vaults.some((vault) => vault.targetId === input.targetId)) return false;
+        return true;
+      });
+
+    if (!input.limit || input.limit <= 0) return filtered;
+    return filtered.slice(0, input.limit);
+  }, options);
 }

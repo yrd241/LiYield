@@ -1,44 +1,68 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-
 import { defaultEtfId } from "../config.js";
 import type { EtfPricePoint, IndexSnapshot } from "../types.js";
-import { serverDataDir } from "./dataDir.js";
+import { withSqlite } from "./sqlite.js";
 
-function snapshotPath(etfId: string): string {
-  return join(serverDataDir, `${etfId}-snapshot.json`);
-}
+function initSnapshotTables(): void {
+  withSqlite((db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS latest_snapshots (
+        etf_id TEXT PRIMARY KEY,
+        updated_at TEXT NOT NULL,
+        payload TEXT NOT NULL
+      );
 
-function priceHistoryPath(etfId: string): string {
-  return join(serverDataDir, `${etfId}-price-history.json`);
+      CREATE TABLE IF NOT EXISTS price_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        etf_id TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        payload TEXT NOT NULL
+      );
+    `);
+  });
 }
 
 export async function readLastSnapshot(etfId = defaultEtfId): Promise<IndexSnapshot | null> {
-  try {
-    const raw = await readFile(snapshotPath(etfId), "utf8");
-    return JSON.parse(raw) as IndexSnapshot;
-  } catch {
-    return null;
-  }
+  initSnapshotTables();
+  return withSqlite((db) => {
+    const row = db.prepare("SELECT payload FROM latest_snapshots WHERE etf_id = ?").get(etfId);
+    if (!row) return null;
+    return JSON.parse(String(row.payload)) as IndexSnapshot;
+  });
 }
 
 export async function writeSnapshot(snap: IndexSnapshot): Promise<void> {
-  await mkdir(serverDataDir, { recursive: true });
-  await writeFile(snapshotPath(snap.etf.id), JSON.stringify(snap, null, 2), "utf8");
+  initSnapshotTables();
+  withSqlite((db) => {
+    db.prepare(
+      `
+        INSERT INTO latest_snapshots (etf_id, updated_at, payload)
+        VALUES (?, ?, ?)
+        ON CONFLICT(etf_id) DO UPDATE SET
+          updated_at = excluded.updated_at,
+          payload = excluded.payload
+      `
+    ).run(snap.etf.id, snap.computedAt, JSON.stringify(snap));
+  });
 }
 
 export async function readPriceHistory(etfId = defaultEtfId): Promise<EtfPricePoint[]> {
-  try {
-    const raw = await readFile(priceHistoryPath(etfId), "utf8");
-    return JSON.parse(raw) as EtfPricePoint[];
-  } catch {
-    return [];
-  }
+  initSnapshotTables();
+  return withSqlite((db) => {
+    const rows = db
+      .prepare("SELECT payload FROM price_history WHERE etf_id = ? ORDER BY timestamp ASC, id ASC")
+      .all(etfId);
+    return rows.map((row) => JSON.parse(String(row.payload)) as EtfPricePoint);
+  });
 }
 
 export async function appendPriceHistory(point: EtfPricePoint): Promise<void> {
-  await mkdir(serverDataDir, { recursive: true });
-  const existing = await readPriceHistory(point.etfId);
-  existing.push(point);
-  await writeFile(priceHistoryPath(point.etfId), JSON.stringify(existing, null, 2), "utf8");
+  initSnapshotTables();
+  withSqlite((db) => {
+    db.prepare(
+      `
+        INSERT INTO price_history (etf_id, timestamp, payload)
+        VALUES (?, ?, ?)
+      `
+    ).run(point.etfId, point.timestamp, JSON.stringify(point));
+  });
 }

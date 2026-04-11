@@ -63,7 +63,7 @@ function snapshot(vaults: WeightedVault[], priceUsd = 1.25): IndexSnapshot {
 
 async function termStoreOptions() {
   const dir = await mkdtemp(join(tmpdir(), "liyield-market-oracle-term-test-"));
-  return { filePath: join(dir, "terms.json") };
+  return { filePath: join(dir, "terms.sqlite") };
 }
 
 test("buildMarketOracleUpdate computes weighted mark rate from selected vault APY and ETF USD price", async () => {

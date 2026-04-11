@@ -56,7 +56,7 @@ npm run typecheck -w @liyield/server
 | `oracleReporter` | `packages/server/src/oracle/reporter.ts`、`reportStore.ts`、`service.ts`、`onchain.ts` | 汇总 position value、生成 target NAV 报告、计算 settlement realized rate、读取 LI.FI portfolio 作为估值输入、发布 oracle 报告、报告 hash 和本地报告存储 | Node 单元测试、场景测试，默认使用 mock publisher / value source |
 | `marketOracle` | `packages/server/src/oracle/market.ts`、`onchain.ts` | 计算 active term 的 `markRateBps`、ETF collateral USD price，支持每小时 scheduler 和上链发布到 `YieldSwapMarket` | Node 单元测试、API 测试 |
 | `app` | `packages/server/src/app.ts` | HTTP API 路由，不启动 listener，可直接用 `app.request()` 测试 | Node API 测试 |
-| `refresh/price/snapshot` | `packages/server/src/services/refresh.ts`、`price.ts`、`snapshotFile.ts` | 定时刷新 ETF snapshot、记录 price history、读写本地 JSON | 后续需要补文件系统隔离测试 |
+| `refresh/price/snapshot` | `packages/server/src/services/refresh.ts`、`price.ts`、`snapshotFile.ts` | 定时刷新 ETF snapshot、记录 price history、读写本地 SQLite | 后续需要补独立数据库路径测试 |
 | `lifi` | `packages/server/src/services/lifi.ts` | 封装 LI.FI token metadata 和 quote API | 当前通过 mock quote 间接测试；真实 API 集成测试待补 |
 
 ## Contracts 测试
@@ -219,7 +219,7 @@ npm run typecheck -w @liyield/server
 
 - 已实现基于 `viem` 的 signer/RPC adapter，支持 vault 调用和 LI.FI `transactionRequest` 提交。
 - route status reconciliation 已实现，但默认仍依赖 LI.FI status API，不包含更复杂的 watcher / alerting。
-- 当前持久化使用本地 JSON 文件，尚未接生产数据库。
+- 当前持久化默认使用本地 SQLite，尚未接生产级数据库拓扑和高可用。
 - 已有执行锁和手动 retry，但尚未实现自动 retry/backoff worker。
 
 #### `keeperOrchestrator / keeperReconcile`
@@ -254,7 +254,7 @@ npm run typecheck -w @liyield/server
 - 当前 value source 以 LI.FI Earn portfolio positions 为主，还没有做更强的多 source 校验、链下签名证明或 receipt-token 级核验。
 - 已接入基于 `viem` 的真实 oracle signer/RPC adapter，但默认测试仍使用 mock publisher。
 - settlement realized rate 默认将负收益 clamp 到 0，因为当前 `SettlementIndex` 使用 `uint256 realizedRateBps`。
-- 当前报告存储使用本地 JSON 文件，尚未接生产数据库。
+- 当前报告存储默认使用本地 SQLite，尚未接生产级数据库拓扑和高可用。
 - 还没有 oracle quorum、签名报告、延迟生效和 dispute window。
 
 #### `marketOracle`
@@ -447,13 +447,13 @@ npm run typecheck -w @liyield/server
 
 - 基于 `indexEngine` 采集每个 ETF 的候选 Earn targets。
 - 记录每个 target 的 APY、7d APY、TVL、LP token price、是否可交易、是否被策略选中、weight、rank 和数据来源。
-- 定时将 Earn 数据快照 append 到本地 JSON store。
+- 定时将 Earn 数据快照 append 到本地 SQLite store。
 - 支持按 `etfId`、`targetId` 和 `limit` 查询历史快照。
 - 支持每个 ETF 保留最近 N 条快照，避免本地文件无限增长。
 
 当前限制：
 
-- 当前 store 是本地 JSON 文件，不是生产数据库。
+- 当前 store 是本地 SQLite，不是生产级数据库集群。
 - 定时任务采集的是本地 strategy candidate list，不是 LI.FI 全量 vault discovery。
 - 没有补历史 backfill、压缩归档、去重或数据质量告警。
 
@@ -463,7 +463,7 @@ npm run typecheck -w @liyield/server
 
 - `refresh` 定时生成 snapshot 并追加 price history。
 - `price` 读取实时 price 或历史 price。
-- `snapshotFile` 读写本地 JSON。
+- `snapshotFile` 读写 SQLite 中的 latest snapshot 和 price history。
 
 当前限制：
 
@@ -641,11 +641,11 @@ npm run typecheck -w @liyield/server
 
 ## 当前缺口
 
-- LI.FI Earn Data API 已接入数据层并有 mock 测试；Earn snapshot 已支持定时落盘到本地 JSON；真实外部 API 集成测试未进入默认 CI。
+- LI.FI Earn Data API 已接入数据层并有 mock 测试；Earn snapshot 已支持定时落盘到本地 SQLite；真实外部 API 集成测试未进入默认 CI。
 - Keeper 已实现基于 `viem` 的 signer/RPC adapter、vault position 注册、LI.FI route 提交、exit reconciliation、手动 retry、自动 scheduler 和执行锁，但生产数据库、分布式锁、自动重试 worker 仍未接入。
-- Earn snapshot store 当前是本地 JSON 文件，还没有接生产数据库、去重、backfill、归档和数据质量告警。
+- Earn snapshot store 当前默认使用本地 SQLite，还没有接生产数据库、去重、backfill、归档和数据质量告警。
 - 合约层已有 vault deployed accounting 测试，但 server price 还没有接链上 NAV，目前仍基于配置里的 `navUsd / totalShares`。
-- Oracle 已有 LI.FI portfolio-backed valuation source、基于 `viem` 的链上 publisher、valuation/settlement report、report hash、本地报告存储和自动估值测试，但还没有签名报告、quorum、dispute window 和生产数据库。
+- Oracle 已有 LI.FI portfolio-backed valuation source、基于 `viem` 的链上 publisher、valuation/settlement report、report hash、本地 SQLite 报告存储和自动估值测试，但还没有签名报告、quorum、dispute window 和生产数据库。
 - Vault 已有 position accounting、management fee、emergency idle redeem 测试，但还没有真实 LI.FI execution id、receipt token 和跨链 unwind 集成测试。
 - Price history 文件系统测试尚未隔离临时目录。
 - Yield Swap 还没有 fuzz / invariant 测试。

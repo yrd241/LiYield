@@ -9,7 +9,7 @@ import { replaceManagedTerms, type ManagedTermRecord } from "./store.js";
 
 async function tempStore() {
   const dir = await mkdtemp(join(tmpdir(), "liyield-terms-service-"));
-  return { filePath: join(dir, "terms.json") };
+  return { filePath: join(dir, "terms.sqlite") };
 }
 
 function deployment(termLabel = "TERM-7D-001") {

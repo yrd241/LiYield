@@ -119,7 +119,7 @@ export const serverConfig = {
   earnSnapshotIntervalMs: Number(process.env.LIYIELD_EARN_SNAPSHOT_INTERVAL_MS) || 15 * 60 * 1000,
   /** Delay before the first scheduled Earn snapshot after boot. Default: 15 seconds. */
   earnSnapshotInitialDelayMs: Number(process.env.LIYIELD_EARN_SNAPSHOT_INITIAL_DELAY_MS) || 15 * 1000,
-  /** Max locally persisted Earn snapshots per ETF in the JSON store. */
+  /** Max locally persisted Earn snapshots per ETF in the local SQLite store. */
   earnSnapshotHistoryLimit: Number(process.env.LIYIELD_EARN_SNAPSHOT_HISTORY_LIMIT) || 1000,
   /** Path to the deployment file used by server-side keepers. */
   keeperDeploymentFile: process.env.LIYIELD_KEEPER_DEPLOYMENT_FILE ?? "packages/contracts/deployments/contracts.local.json",

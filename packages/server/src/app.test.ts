@@ -64,10 +64,10 @@ function snapshot(): IndexSnapshot {
 async function tempStorePaths() {
   const dir = await mkdtemp(join(tmpdir(), "liyield-server-test-"));
   return {
-    keeperRunStore: { filePath: join(dir, "keeper-runs.json") },
-    oracleReportStore: { filePath: join(dir, "oracle-reports.json") },
-    earnSnapshotStore: { filePath: join(dir, "earn-snapshots.json") },
-    termStore: { filePath: join(dir, "terms.json") },
+    keeperRunStore: { filePath: join(dir, "keeper-runs.sqlite") },
+    oracleReportStore: { filePath: join(dir, "oracle-reports.sqlite") },
+    earnSnapshotStore: { filePath: join(dir, "earn-snapshots.sqlite") },
+    termStore: { filePath: join(dir, "terms.sqlite") },
   };
 }
 

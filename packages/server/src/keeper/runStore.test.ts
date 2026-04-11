@@ -9,7 +9,7 @@ import { appendKeeperExecutionRun, getKeeperExecutionRun, readKeeperExecutionRun
 
 async function storeOptions() {
   const dir = await mkdtemp(join(tmpdir(), "liyield-keeper-store-test-"));
-  return { filePath: join(dir, "keeper-runs.json") };
+  return { filePath: join(dir, "keeper-runs.sqlite") };
 }
 
 function run(id: string, etfId: string): KeeperExecutionRun {

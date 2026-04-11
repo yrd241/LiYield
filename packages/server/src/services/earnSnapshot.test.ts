@@ -65,7 +65,7 @@ function indexSnapshot(): IndexSnapshot {
 
 async function storeOptions() {
   const dir = await mkdtemp(join(tmpdir(), "liyield-earn-snapshot-test-"));
-  return { filePath: join(dir, "earn-snapshots.json") };
+  return { filePath: join(dir, "earn-snapshots.sqlite") };
 }
 
 test("buildEarnDataSnapshot records selected targets and all candidate Earn vault rows", async () => {

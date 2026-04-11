@@ -1,43 +1,34 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
-
-import { dataPath } from "../services/dataDir.js";
+import { type SqliteStoreOptions, withSqlite } from "../services/sqlite.js";
 import type { KeeperExecutionRun } from "./execution.js";
 
-export type KeeperRunStoreOptions = {
-  filePath?: string;
-};
+export type KeeperRunStoreOptions = SqliteStoreOptions;
 
-type KeeperRunsFile = {
-  runs: KeeperExecutionRun[];
-};
-
-function storePath(options: KeeperRunStoreOptions = {}): string {
-  return options.filePath ?? dataPath("keeper-runs.json");
-}
-
-async function readFileState(options: KeeperRunStoreOptions = {}): Promise<KeeperRunsFile> {
-  try {
-    const raw = await readFile(storePath(options), "utf8");
-    return JSON.parse(raw) as KeeperRunsFile;
-  } catch {
-    return { runs: [] };
-  }
-}
-
-async function writeFileState(state: KeeperRunsFile, options: KeeperRunStoreOptions = {}): Promise<void> {
-  const filePath = storePath(options);
-  await mkdir(dirname(filePath), { recursive: true });
-  await writeFile(filePath, JSON.stringify(state, null, 2), "utf8");
+function initKeeperRunTable(options: KeeperRunStoreOptions = {}): void {
+  withSqlite((db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS keeper_runs (
+        run_id TEXT PRIMARY KEY,
+        etf_id TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        payload TEXT NOT NULL
+      )
+    `);
+  }, options);
 }
 
 export async function appendKeeperExecutionRun(
   run: KeeperExecutionRun,
   options: KeeperRunStoreOptions = {}
 ): Promise<KeeperExecutionRun> {
-  const state = await readFileState(options);
-  state.runs.push(run);
-  await writeFileState(state, options);
+  initKeeperRunTable(options);
+  withSqlite((db) => {
+    db.prepare(
+      `
+        INSERT INTO keeper_runs (run_id, etf_id, started_at, payload)
+        VALUES (?, ?, ?, ?)
+      `
+    ).run(run.runId, run.etfId, run.startedAt, JSON.stringify(run));
+  }, options);
   return run;
 }
 
@@ -45,14 +36,19 @@ export async function upsertKeeperExecutionRun(
   run: KeeperExecutionRun,
   options: KeeperRunStoreOptions = {}
 ): Promise<KeeperExecutionRun> {
-  const state = await readFileState(options);
-  const index = state.runs.findIndex((stored) => stored.runId === run.runId);
-  if (index >= 0) {
-    state.runs[index] = run;
-  } else {
-    state.runs.push(run);
-  }
-  await writeFileState(state, options);
+  initKeeperRunTable(options);
+  withSqlite((db) => {
+    db.prepare(
+      `
+        INSERT INTO keeper_runs (run_id, etf_id, started_at, payload)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(run_id) DO UPDATE SET
+          etf_id = excluded.etf_id,
+          started_at = excluded.started_at,
+          payload = excluded.payload
+      `
+    ).run(run.runId, run.etfId, run.startedAt, JSON.stringify(run));
+  }, options);
   return run;
 }
 
@@ -60,17 +56,38 @@ export async function readKeeperExecutionRuns(
   input: { etfId?: string; limit?: number } = {},
   options: KeeperRunStoreOptions = {}
 ): Promise<KeeperExecutionRun[]> {
-  const state = await readFileState(options);
-  const filtered = input.etfId ? state.runs.filter((run) => run.etfId === input.etfId) : state.runs;
-  const newestFirst = filtered.slice().reverse();
-  if (!input.limit || input.limit <= 0) return newestFirst;
-  return newestFirst.slice(0, input.limit);
+  initKeeperRunTable(options);
+  return withSqlite((db) => {
+    const where = input.etfId ? "WHERE etf_id = ?" : "";
+    const limit = input.limit && input.limit > 0 ? "LIMIT ?" : "";
+    const stmt = db.prepare(
+      `
+        SELECT payload
+        FROM keeper_runs
+        ${where}
+        ORDER BY started_at DESC, rowid DESC
+        ${limit}
+      `
+    );
+    const rows = input.etfId
+      ? input.limit && input.limit > 0
+        ? stmt.all(input.etfId, input.limit)
+        : stmt.all(input.etfId)
+      : input.limit && input.limit > 0
+        ? stmt.all(input.limit)
+        : stmt.all();
+    return rows.map((row) => JSON.parse(String(row.payload)) as KeeperExecutionRun);
+  }, options);
 }
 
 export async function getKeeperExecutionRun(
   runId: string,
   options: KeeperRunStoreOptions = {}
 ): Promise<KeeperExecutionRun | null> {
-  const state = await readFileState(options);
-  return state.runs.find((run) => run.runId === runId) ?? null;
+  initKeeperRunTable(options);
+  return withSqlite((db) => {
+    const row = db.prepare("SELECT payload FROM keeper_runs WHERE run_id = ?").get(runId);
+    if (!row) return null;
+    return JSON.parse(String(row.payload)) as KeeperExecutionRun;
+  }, options);
 }

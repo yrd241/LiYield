@@ -1,11 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { type SqliteStoreOptions, withSqlite } from "../services/sqlite.js";
 
-import { dataPath } from "../services/dataDir.js";
-
-export type TermStoreOptions = {
-  filePath?: string;
-};
+export type TermStoreOptions = SqliteStoreOptions;
 
 export type ManagedTermRecord = {
   termId: string;
@@ -21,47 +16,44 @@ export type ManagedTermRecord = {
   configureTxHash?: string;
 };
 
-type TermStoreFile = {
-  terms: ManagedTermRecord[];
-};
-
-function storePath(options: TermStoreOptions = {}): string {
-  return options.filePath ?? dataPath("terms.json");
-}
-
-async function readState(options: TermStoreOptions = {}): Promise<TermStoreFile> {
-  try {
-    const raw = await readFile(storePath(options), "utf8");
-    return JSON.parse(raw) as TermStoreFile;
-  } catch {
-    return { terms: [] };
-  }
-}
-
-async function writeState(state: TermStoreFile, options: TermStoreOptions = {}): Promise<void> {
-  const filePath = storePath(options);
-  await mkdir(dirname(filePath), { recursive: true });
-  await writeFile(filePath, JSON.stringify(state, null, 2), "utf8");
+function initTermTable(options: TermStoreOptions = {}): void {
+  withSqlite((db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS managed_terms (
+        term_id TEXT PRIMARY KEY,
+        sequence INTEGER NOT NULL,
+        maturity_at TEXT NOT NULL,
+        payload TEXT NOT NULL
+      )
+    `);
+  }, options);
 }
 
 export async function readManagedTerms(options: TermStoreOptions = {}): Promise<ManagedTermRecord[]> {
-  const state = await readState(options);
-  return state.terms.slice().sort((a, b) => a.sequence - b.sequence);
+  initTermTable(options);
+  return withSqlite((db) => {
+    const rows = db.prepare("SELECT payload FROM managed_terms ORDER BY sequence ASC, maturity_at ASC").all();
+    return rows.map((row) => JSON.parse(String(row.payload)) as ManagedTermRecord);
+  }, options);
 }
 
 export async function upsertManagedTerm(
   record: ManagedTermRecord,
   options: TermStoreOptions = {}
 ): Promise<ManagedTermRecord> {
-  const state = await readState(options);
-  const index = state.terms.findIndex((term) => term.termId === record.termId);
-  if (index >= 0) {
-    state.terms[index] = record;
-  } else {
-    state.terms.push(record);
-  }
-  state.terms.sort((a, b) => a.sequence - b.sequence);
-  await writeState(state, options);
+  initTermTable(options);
+  withSqlite((db) => {
+    db.prepare(
+      `
+        INSERT INTO managed_terms (term_id, sequence, maturity_at, payload)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(term_id) DO UPDATE SET
+          sequence = excluded.sequence,
+          maturity_at = excluded.maturity_at,
+          payload = excluded.payload
+      `
+    ).run(record.termId, record.sequence, record.maturityAt, JSON.stringify(record));
+  }, options);
   return record;
 }
 
@@ -70,6 +62,25 @@ export async function replaceManagedTerms(
   options: TermStoreOptions = {}
 ): Promise<ManagedTermRecord[]> {
   const sorted = records.slice().sort((a, b) => a.sequence - b.sequence);
-  await writeState({ terms: sorted }, options);
+  initTermTable(options);
+  withSqlite((db) => {
+    db.exec("BEGIN");
+    try {
+      db.exec("DELETE FROM managed_terms");
+      const stmt = db.prepare(
+        `
+          INSERT INTO managed_terms (term_id, sequence, maturity_at, payload)
+          VALUES (?, ?, ?, ?)
+        `
+      );
+      for (const record of sorted) {
+        stmt.run(record.termId, record.sequence, record.maturityAt, JSON.stringify(record));
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }, options);
   return sorted;
 }

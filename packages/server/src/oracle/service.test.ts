@@ -12,12 +12,12 @@ import { replaceManagedTerms } from "../terms/store.js";
 
 async function reportStoreOptions() {
   const dir = await mkdtemp(join(tmpdir(), "liyield-oracle-service-test-"));
-  return { filePath: join(dir, "oracle-reports.json") };
+  return { filePath: join(dir, "oracle-reports.sqlite") };
 }
 
 async function termStoreOptions() {
   const dir = await mkdtemp(join(tmpdir(), "liyield-oracle-term-test-"));
-  return { filePath: join(dir, "terms.json") };
+  return { filePath: join(dir, "terms.sqlite") };
 }
 
 test("buildLifiPortfolioValuationReport maps LI.FI portfolio values onto managed positions", async () => {

@@ -9,7 +9,7 @@ import { appendEarnDataSnapshot, readEarnDataSnapshots } from "./earnSnapshotSto
 
 async function storeOptions() {
   const dir = await mkdtemp(join(tmpdir(), "liyield-earn-snapshot-store-test-"));
-  return { filePath: join(dir, "earn-snapshots.json"), maxSnapshotsPerEtf: 2 };
+  return { filePath: join(dir, "earn-snapshots.sqlite"), maxSnapshotsPerEtf: 2 };
 }
 
 function vault(targetId: string): WeightedVault {

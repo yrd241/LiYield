@@ -156,8 +156,10 @@ async function main() {
     chain,
     transport: http(rpcUrlForChain(chainId)),
   });
-  const reportStore = { filePath: join(await mkdtemp(join(tmpdir(), "liyield-oracle-scenario-")), "oracle-reports.json") };
-  const termStore = { filePath: join(await mkdtemp(join(tmpdir(), "liyield-term-scenario-")), "terms.json") };
+  const reportStore = {
+    filePath: join(await mkdtemp(join(tmpdir(), "liyield-oracle-scenario-")), "oracle-reports.sqlite"),
+  };
+  const termStore = { filePath: join(await mkdtemp(join(tmpdir(), "liyield-term-scenario-")), "terms.sqlite") };
   const plan = buildScenarioPlan();
   const target = getTargetById(plan.allocations[0].targetId);
   const publishMode = envString("LIYIELD_SCENARIO_PUBLISH_MODE", "position") as "position" | "target";
