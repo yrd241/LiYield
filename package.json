@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "concurrently \"npm run server:dev\" \"npm run web:dev\"",
     "demo": "bash scripts/demo.sh",
+    "manage": "npm run admin -w @liyield/server --",
     "server:dev": "npm run dev -w @liyield/server",
     "server:build": "npm run build -w @liyield/server",
     "server:test": "npm run test -w @liyield/server",

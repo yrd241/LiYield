@@ -6,6 +6,8 @@ ANVIL_LOG="${ROOT_DIR}/.anvil.log"
 SERVER_LOG="${ROOT_DIR}/.server.log"
 WEB_LOG="${ROOT_DIR}/.web.log"
 PRIVATE_KEY="${PRIVATE_KEY:-0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80}"
+RPC_URL="${LIYIELD_RPC_URL:-http://127.0.0.1:8545}"
+DEPLOYMENT_FILE="${LIYIELD_KEEPER_DEPLOYMENT_FILE:-packages/contracts/deployments/contracts.local.json}"
 WEB_PORT="${PORT:-3030}"
 
 cleanup() {
@@ -23,19 +25,22 @@ sleep 2
 
 echo "Deploying demo contracts..."
 (
-  cd "${ROOT_DIR}/packages/contracts"
-  PRIVATE_KEY="${PRIVATE_KEY}" forge script script/Deploy.s.sol:Deploy \
-    --rpc-url http://127.0.0.1:8545 \
-    --broadcast
+  cd "${ROOT_DIR}"
+  npm run manage -- deploy \
+    --private-key "${PRIVATE_KEY}" \
+    --rpc-url "${RPC_URL}"
 )
 
-cp "${ROOT_DIR}/packages/contracts/deployments/contracts.local.json" \
+cp "${ROOT_DIR}/${DEPLOYMENT_FILE}" \
   "${ROOT_DIR}/apps/web/src/lib/generated/contracts.local.json"
 echo "Synced deployment manifest to apps/web/src/lib/generated/contracts.local.json"
 
 echo "Starting server..."
 (
   cd "${ROOT_DIR}"
+  export PRIVATE_KEY="${PRIVATE_KEY}"
+  export LIYIELD_RPC_URL="${RPC_URL}"
+  export LIYIELD_KEEPER_DEPLOYMENT_FILE="${DEPLOYMENT_FILE}"
   npm run server:dev >"${SERVER_LOG}" 2>&1
 ) &
 SERVER_PID=$!
@@ -50,9 +55,17 @@ WEB_PID=$!
 cat <<EOF
 Demo stack is starting.
 
-- Anvil RPC: http://127.0.0.1:8545
+- Anvil RPC: ${RPC_URL}
 - Server:    http://127.0.0.1:8787
 - Web:       http://127.0.0.1:${WEB_PORT}
+
+Default background services now start with the server:
+- auto refresh / ETF price history
+- Earn snapshot persistence
+- keeper scheduler
+- oracle valuation scheduler
+- market oracle scheduler
+- term lifecycle scheduler
 
 Default demo wallet:
 - Address:    0x70997970C51812dc3A010C7d01b50e0d17dc79C8

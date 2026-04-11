@@ -4,7 +4,6 @@ import { isAbsolute, join } from "node:path";
 import {
   createPublicClient,
   createWalletClient,
-  defineChain,
   erc20Abi,
   getAddress,
   http,
@@ -17,6 +16,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 
 import { rpcUrlForChain, serverConfig } from "../config.js";
+import { defineLocalChain } from "./chain.js";
 
 export type KeeperDeployment = {
   chainId: number;
@@ -154,20 +154,7 @@ const walletClients = new Map<number, ReturnType<typeof createWalletClient>>();
 let deploymentCache: KeeperDeployment | null = null;
 
 function chainForId(chainId: number) {
-  return defineChain({
-    id: chainId,
-    name: `liyield-${chainId}`,
-    nativeCurrency: {
-      name: "Ether",
-      symbol: "ETH",
-      decimals: 18,
-    },
-    rpcUrls: {
-      default: {
-        http: [rpcUrlForChain(chainId)],
-      },
-    },
-  });
+  return defineLocalChain(chainId, rpcUrlForChain(chainId));
 }
 
 function deploymentPath(): string {

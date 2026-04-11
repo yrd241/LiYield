@@ -434,15 +434,37 @@ cd /Users/adong/web3/hackathon/LiYield
 npm install
 ```
 
-启动 API 服务：
+推荐的一键启动方式：
 
 ```bash
-npm run server:dev
+npm run demo
 ```
 
-启动前端：
+这会自动完成：
+
+- 启动 `anvil`
+- 部署合约
+- 启动 server，并默认拉起全部后台链下服务
+- 启动前端，端口为 `3030`
+
+server 默认会拉起这些后台服务：
+
+- ETF snapshot / price refresh
+- Earn snapshot 持久化
+- keeper scheduler
+- oracle valuation scheduler
+- market oracle scheduler
+- term lifecycle scheduler
+
+如果你想手动分别启动，也可以这样：
 
 ```bash
+anvil
+export PRIVATE_KEY=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+export LIYIELD_RPC_URL=http://127.0.0.1:8545
+npm run manage -- deploy --private-key $PRIVATE_KEY --rpc-url $LIYIELD_RPC_URL
+export LIYIELD_KEEPER_DEPLOYMENT_FILE=packages/contracts/deployments/contracts.local.json
+npm run server:dev
 npm run web:dev
 ```
 
@@ -510,20 +532,23 @@ cd packages/server && npm install && npm run dev
 
 可在 `packages/server/src/config.ts` 的 `defaultEtfs`、`defaultStrategies`、`defaultEarnTargets` 中分别调整 ETF、strategy 和目标池。可选环境变量：
 
+- `PRIVATE_KEY`：本地最简启动时的默认签名私钥；keeper / oracle / term manager 未单独配置时都会回退到它
 - `LIFI_API_KEY`：用于携带合作方身份调用 LI.FI / LI.FI Earn API
 - `LIFI_EARN_API_BASE_URL`：LI.FI Earn Data API base URL，默认 `https://earn.li.fi/v1`
 - `LIYIELD_ADMIN_TOKEN`：用于保护 admin / keeper 路由；本地未设置时默认开放
-- `LIYIELD_AUTO_REFRESH_ENABLED` / `LIYIELD_AUTO_REFRESH_INTERVAL_MS` / `LIYIELD_AUTO_REFRESH_INITIAL_DELAY_MS`：用于控制后台自动价格记录任务
-- `LIYIELD_EARN_SNAPSHOT_ENABLED` / `LIYIELD_EARN_SNAPSHOT_INTERVAL_MS` / `LIYIELD_EARN_SNAPSHOT_INITIAL_DELAY_MS` / `LIYIELD_EARN_SNAPSHOT_HISTORY_LIMIT`：用于控制后台 Earn 数据落盘任务
-- `LIYIELD_KEEPER_PRIVATE_KEY`：keeper 链上执行私钥，用于 vault 和记账交易以及 LI.FI route 提交
+- `LIYIELD_AUTO_REFRESH_ENABLED` / `LIYIELD_EARN_SNAPSHOT_ENABLED` / `LIYIELD_KEEPER_SCHEDULER_ENABLED` / `LIYIELD_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_MARKET_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_TERM_SCHEDULER_ENABLED`：这些后台任务默认开启；只有显式设为 `false` 才关闭
+- `LIYIELD_AUTO_REFRESH_INTERVAL_MS` / `LIYIELD_AUTO_REFRESH_INITIAL_DELAY_MS` / `LIYIELD_EARN_SNAPSHOT_INTERVAL_MS` / `LIYIELD_EARN_SNAPSHOT_INITIAL_DELAY_MS` / `LIYIELD_EARN_SNAPSHOT_HISTORY_LIMIT`：控制自动刷新和 Earn 数据落盘任务的频率与保留数量
+- `LIYIELD_KEEPER_PRIVATE_KEY`：keeper 链上执行私钥；未设置时回退到 `PRIVATE_KEY`
 - `LIYIELD_KEEPER_DEPLOYMENT_FILE`：keeper 读取的 deployment 文件，默认 `packages/contracts/deployments/contracts.local.json`
 - `LIYIELD_KEEPER_EXECUTOR_ADDRESS`：可选的 keeper executor/recipient 地址，不填时默认使用 keeper 私钥地址
-- `LIYIELD_KEEPER_SCHEDULER_ENABLED` / `LIYIELD_KEEPER_SCHEDULER_INTERVAL_MS` / `LIYIELD_KEEPER_SCHEDULER_INITIAL_DELAY_MS`：用于控制后台 keeper 调仓任务
-- `LIYIELD_ORACLE_PRIVATE_KEY`：oracle 链上发布私钥；未设置时可回退使用 keeper 私钥
+- `LIYIELD_KEEPER_SCHEDULER_INTERVAL_MS` / `LIYIELD_KEEPER_SCHEDULER_INITIAL_DELAY_MS`：用于控制后台 keeper 调仓任务节奏
+- `LIYIELD_ORACLE_PRIVATE_KEY`：oracle 链上发布私钥；未设置时回退到 `LIYIELD_KEEPER_PRIVATE_KEY` 或 `PRIVATE_KEY`
 - `LIYIELD_ORACLE_PORTFOLIO_OWNER`：oracle 估值读取的 LI.FI Earn portfolio 所属地址
-- `LIYIELD_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_ORACLE_SCHEDULER_INTERVAL_MS` / `LIYIELD_ORACLE_SCHEDULER_INITIAL_DELAY_MS`：用于控制后台 oracle valuation 任务
-- `LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED` / `LIYIELD_ORACLE_PUBLISH_MODE`：控制 oracle 自动估值时是否同步上链，以及按 position 还是 target 维度发布
-- `LIYIELD_MARKET_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_MARKET_ORACLE_SCHEDULER_INTERVAL_MS` / `LIYIELD_MARKET_ORACLE_SCHEDULER_INITIAL_DELAY_MS` / `LIYIELD_MARKET_ORACLE_AUTO_PUBLISH_ENABLED`：用于控制每小时发布 `markRate` 和 ETF 抵押物 USD price 的 market oracle 任务
+- `LIYIELD_ORACLE_SCHEDULER_INTERVAL_MS` / `LIYIELD_ORACLE_SCHEDULER_INITIAL_DELAY_MS`：用于控制后台 oracle valuation 任务节奏
+- `LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED` / `LIYIELD_MARKET_ORACLE_AUTO_PUBLISH_ENABLED` / `LIYIELD_TERM_AUTO_CONFIGURE_ONCHAIN_ENABLED`：这些链上自动化默认开启；只有显式设为 `false` 才关闭
+- `LIYIELD_ORACLE_PUBLISH_MODE`：控制 oracle 自动估值时按 position 还是 target 维度发布
+- `LIYIELD_MARKET_ORACLE_SCHEDULER_INTERVAL_MS` / `LIYIELD_MARKET_ORACLE_SCHEDULER_INITIAL_DELAY_MS`：用于控制每小时发布 `markRate` 和 ETF 抵押物 USD price 的 market oracle 任务节奏
+- `LIYIELD_TERM_MANAGER_PRIVATE_KEY`：term manager 私钥；未设置时回退到 `LIYIELD_KEEPER_PRIVATE_KEY` 或 `PRIVATE_KEY`
 - `LIYIELD_RPC_URL` 或 `LIYIELD_RPC_URL_<chainId>`：keeper 使用的 RPC URL
 
 当前默认 strategy：

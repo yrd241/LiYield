@@ -5,6 +5,13 @@ import { serverConfig } from "./config.js";
 import { runKeeperCycle } from "./keeper/orchestrator.js";
 import { persistKeeperRun, reconcileStoredKeeperRuns, startKeeperScheduler } from "./keeper/service.js";
 import { runMarketOracleCycle, startMarketOracleScheduler } from "./oracle/market.js";
+import {
+  publishSettlementOnchain,
+  reportPositionValueOnchain,
+  reportTargetValueOnchain,
+  updateCollateralPriceUsdOnchain,
+  updateMarketMarkRateOnchain,
+} from "./oracle/onchain.js";
 import { runOracleValuationCycle, startOracleScheduler } from "./oracle/service.js";
 import { startEarnSnapshotScheduler } from "./services/earnSnapshot.js";
 import { listEtfs } from "./services/etfRegistry.js";
@@ -42,6 +49,12 @@ startOracleScheduler(async () => {
       {
         publish: serverConfig.oracleAutoPublishEnabled,
         publishMode: serverConfig.oraclePublishMode,
+      },
+      {
+        publisher: {
+          reportPositionValue: reportPositionValueOnchain,
+          reportTargetValue: reportTargetValueOnchain,
+        },
       }
     );
   }
@@ -52,6 +65,12 @@ startMarketOracleScheduler(async () => {
       etf.id,
       {
         publish: serverConfig.marketOracleAutoPublishEnabled,
+      },
+      {
+        publisher: {
+          updateMarkRate: updateMarketMarkRateOnchain,
+          updateCollateralPriceUsd: updateCollateralPriceUsdOnchain,
+        },
       }
     );
   }

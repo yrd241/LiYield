@@ -123,30 +123,30 @@ export const serverConfig = {
   earnSnapshotHistoryLimit: Number(process.env.LIYIELD_EARN_SNAPSHOT_HISTORY_LIMIT) || 1000,
   /** Path to the deployment file used by server-side keepers. */
   keeperDeploymentFile: process.env.LIYIELD_KEEPER_DEPLOYMENT_FILE ?? "packages/contracts/deployments/contracts.local.json",
-  /** Keeper private key used for on-chain transactions. */
-  keeperPrivateKey: process.env.LIYIELD_KEEPER_PRIVATE_KEY ?? "",
+  /** Keeper private key used for on-chain transactions. Falls back to PRIVATE_KEY for simple local startup. */
+  keeperPrivateKey: process.env.LIYIELD_KEEPER_PRIVATE_KEY ?? process.env.PRIVATE_KEY ?? "",
   /** Optional override for the keeper executor/recipient address. */
   keeperExecutorAddress: process.env.LIYIELD_KEEPER_EXECUTOR_ADDRESS ?? "",
   /** Enable automatic keeper rebalancing. */
-  keeperSchedulerEnabled: process.env.LIYIELD_KEEPER_SCHEDULER_ENABLED === "true",
+  keeperSchedulerEnabled: process.env.LIYIELD_KEEPER_SCHEDULER_ENABLED !== "false",
   /** How often the keeper cycle should run. Default: 1 hour. */
   keeperSchedulerIntervalMs: Number(process.env.LIYIELD_KEEPER_SCHEDULER_INTERVAL_MS) || 60 * 60 * 1000,
   /** Delay before the first keeper cycle after boot. Default: 20 seconds. */
   keeperSchedulerInitialDelayMs: Number(process.env.LIYIELD_KEEPER_SCHEDULER_INITIAL_DELAY_MS) || 20 * 1000,
   /** Polling interval for LI.FI route status reconciliation. Default: 30 seconds. */
   keeperRouteStatusPollIntervalMs: Number(process.env.LIYIELD_KEEPER_ROUTE_STATUS_POLL_INTERVAL_MS) || 30 * 1000,
-  /** Oracle private key used for on-chain valuation and settlement publishing. */
-  oraclePrivateKey: process.env.LIYIELD_ORACLE_PRIVATE_KEY ?? "",
+  /** Oracle private key used for on-chain valuation and settlement publishing. Falls back to keeper key / PRIVATE_KEY. */
+  oraclePrivateKey: process.env.LIYIELD_ORACLE_PRIVATE_KEY ?? process.env.LIYIELD_KEEPER_PRIVATE_KEY ?? process.env.PRIVATE_KEY ?? "",
   /** Address whose LI.FI Earn portfolio should be used as the oracle value source. */
   oraclePortfolioOwner: process.env.LIYIELD_ORACLE_PORTFOLIO_OWNER ?? "",
   /** Whether background oracle valuation cycles should run automatically. */
-  oracleSchedulerEnabled: process.env.LIYIELD_ORACLE_SCHEDULER_ENABLED === "true",
+  oracleSchedulerEnabled: process.env.LIYIELD_ORACLE_SCHEDULER_ENABLED !== "false",
   /** Oracle valuation scheduler cadence in milliseconds. Default: 15 minutes. */
   oracleSchedulerIntervalMs: Number(process.env.LIYIELD_ORACLE_SCHEDULER_INTERVAL_MS) || 15 * 60 * 1000,
   /** Initial delay before the first oracle cycle. Default: 25 seconds. */
   oracleSchedulerInitialDelayMs: Number(process.env.LIYIELD_ORACLE_SCHEDULER_INITIAL_DELAY_MS) || 25 * 1000,
   /** When true, scheduled/manual oracle valuation cycles also publish on-chain. */
-  oracleAutoPublishEnabled: process.env.LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED === "true",
+  oracleAutoPublishEnabled: process.env.LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED !== "false",
   /** Default publish mode for oracle valuation cycles. */
   oraclePublishMode: (process.env.LIYIELD_ORACLE_PUBLISH_MODE ?? "position") as "position" | "target",
   /** Whether the market oracle scheduler should update mark rate + collateral USD price automatically. */
@@ -156,7 +156,7 @@ export const serverConfig = {
   /** Initial delay before the first market oracle cycle. Default: 35 seconds. */
   marketOracleSchedulerInitialDelayMs: Number(process.env.LIYIELD_MARKET_ORACLE_SCHEDULER_INITIAL_DELAY_MS) || 35 * 1000,
   /** When true, scheduled market oracle cycles also publish mark rate + collateral USD price on-chain. */
-  marketOracleAutoPublishEnabled: process.env.LIYIELD_MARKET_ORACLE_AUTO_PUBLISH_ENABLED === "true",
+  marketOracleAutoPublishEnabled: process.env.LIYIELD_MARKET_ORACLE_AUTO_PUBLISH_ENABLED !== "false",
   /** Enable automatic term lifecycle management. */
   termSchedulerEnabled: process.env.LIYIELD_TERM_SCHEDULER_ENABLED !== "false",
   /** Term lifecycle scheduler cadence in milliseconds. Default: 1 hour. */
@@ -171,10 +171,11 @@ export const serverConfig = {
   termBaseRateBps: Number(process.env.LIYIELD_TERM_BASE_RATE_BPS) || 500,
   /** Default term rate scalar used for new term creation. */
   termRateScalarBps: Number(process.env.LIYIELD_TERM_RATE_SCALAR_BPS) || 1000,
-  /** Private key used for on-chain term configuration. Falls back to keeper key when unset. */
-  termManagerPrivateKey: process.env.LIYIELD_TERM_MANAGER_PRIVATE_KEY ?? "",
+  /** Private key used for on-chain term configuration. Falls back to keeper key / PRIVATE_KEY when unset. */
+  termManagerPrivateKey:
+    process.env.LIYIELD_TERM_MANAGER_PRIVATE_KEY ?? process.env.LIYIELD_KEEPER_PRIVATE_KEY ?? process.env.PRIVATE_KEY ?? "",
   /** When true, active terms are configured on-chain automatically. */
-  termAutoConfigureOnchainEnabled: process.env.LIYIELD_TERM_AUTO_CONFIGURE_ONCHAIN_ENABLED === "true",
+  termAutoConfigureOnchainEnabled: process.env.LIYIELD_TERM_AUTO_CONFIGURE_ONCHAIN_ENABLED !== "false",
 };
 
 export function rpcUrlForChain(chainId: number): string {

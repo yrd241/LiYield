@@ -434,15 +434,37 @@ cd /Users/adong/web3/hackathon/LiYield
 npm install
 ```
 
-Start API server:
+Recommended one-command startup:
 
 ```bash
-npm run server:dev
+npm run demo
 ```
 
-Start web UI:
+This now starts:
+
+- `anvil`
+- contract deployment
+- server with default background services enabled
+- web UI on port `3030`
+
+Default background services started by the server:
+
+- ETF snapshot / price refresh
+- Earn snapshot persistence
+- keeper scheduler
+- oracle valuation scheduler
+- market oracle scheduler
+- term lifecycle scheduler
+
+Manual startup is still available if you want to run each piece separately:
 
 ```bash
+anvil
+export PRIVATE_KEY=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+export LIYIELD_RPC_URL=http://127.0.0.1:8545
+npm run manage -- deploy --private-key $PRIVATE_KEY --rpc-url $LIYIELD_RPC_URL
+export LIYIELD_KEEPER_DEPLOYMENT_FILE=packages/contracts/deployments/contracts.local.json
+npm run server:dev
 npm run web:dev
 ```
 
@@ -506,7 +528,7 @@ cd packages/server && npm install && npm run dev
 - `POST /api/admin/earn-snapshot` — manually collect and persist one LI.FI Earn data snapshot
 - `GET /api/keeper/rebalance` — diff vs last saved snapshot
 
-Tune ETFs, strategies, and targets in `packages/server/src/config.ts` (`defaultEtfs`, `defaultStrategies`, `defaultEarnTargets`). Optional: `LIFI_API_KEY` for partner-authenticated LI.FI and LI.FI Earn calls, `LIFI_EARN_API_BASE_URL` for the Earn Data API base URL (default `https://earn.li.fi/v1`), `LIYIELD_ADMIN_TOKEN` (Bearer) to lock admin/keeper routes in production, `LIYIELD_AUTO_REFRESH_ENABLED` / `LIYIELD_AUTO_REFRESH_INTERVAL_MS` / `LIYIELD_AUTO_REFRESH_INITIAL_DELAY_MS` to control background price recording, `LIYIELD_EARN_SNAPSHOT_ENABLED` / `LIYIELD_EARN_SNAPSHOT_INTERVAL_MS` / `LIYIELD_EARN_SNAPSHOT_INITIAL_DELAY_MS` / `LIYIELD_EARN_SNAPSHOT_HISTORY_LIMIT` to control background Earn data persistence, `LIYIELD_KEEPER_PRIVATE_KEY` / `LIYIELD_KEEPER_DEPLOYMENT_FILE` / `LIYIELD_KEEPER_EXECUTOR_ADDRESS` / `LIYIELD_KEEPER_SCHEDULER_ENABLED` / `LIYIELD_KEEPER_SCHEDULER_INTERVAL_MS` / `LIYIELD_KEEPER_SCHEDULER_INITIAL_DELAY_MS` for real keeper execution, `LIYIELD_ORACLE_PRIVATE_KEY` / `LIYIELD_ORACLE_PORTFOLIO_OWNER` / `LIYIELD_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_ORACLE_SCHEDULER_INTERVAL_MS` / `LIYIELD_ORACLE_SCHEDULER_INITIAL_DELAY_MS` / `LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED` / `LIYIELD_ORACLE_PUBLISH_MODE` for valuation automation, `LIYIELD_MARKET_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_MARKET_ORACLE_SCHEDULER_INTERVAL_MS` / `LIYIELD_MARKET_ORACLE_SCHEDULER_INITIAL_DELAY_MS` / `LIYIELD_MARKET_ORACLE_AUTO_PUBLISH_ENABLED` for hourly mark-rate and collateral-price publishing, and `LIYIELD_RPC_URL` or `LIYIELD_RPC_URL_<chainId>` for chain RPC access.
+Tune ETFs, strategies, and targets in `packages/server/src/config.ts` (`defaultEtfs`, `defaultStrategies`, `defaultEarnTargets`). Optional environment variables: `PRIVATE_KEY` as the simplest local default signer for keeper/oracle/term-manager flows, `LIFI_API_KEY` for partner-authenticated LI.FI and LI.FI Earn calls, `LIFI_EARN_API_BASE_URL` for the Earn Data API base URL (default `https://earn.li.fi/v1`), `LIYIELD_ADMIN_TOKEN` (Bearer) to lock admin/keeper routes in production, `LIYIELD_AUTO_REFRESH_ENABLED` / `LIYIELD_EARN_SNAPSHOT_ENABLED` / `LIYIELD_KEEPER_SCHEDULER_ENABLED` / `LIYIELD_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_MARKET_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_TERM_SCHEDULER_ENABLED` to disable background jobs when explicitly set to `false`, `LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED` / `LIYIELD_MARKET_ORACLE_AUTO_PUBLISH_ENABLED` / `LIYIELD_TERM_AUTO_CONFIGURE_ONCHAIN_ENABLED` to disable on-chain automation when explicitly set to `false`, `LIYIELD_KEEPER_PRIVATE_KEY` / `LIYIELD_ORACLE_PRIVATE_KEY` / `LIYIELD_TERM_MANAGER_PRIVATE_KEY` for dedicated signer overrides, `LIYIELD_KEEPER_DEPLOYMENT_FILE` / `LIYIELD_KEEPER_EXECUTOR_ADDRESS` / `LIYIELD_ORACLE_PORTFOLIO_OWNER` / `LIYIELD_ORACLE_PUBLISH_MODE` for operator configuration, the various `*_INTERVAL_MS` / `*_INITIAL_DELAY_MS` scheduler tuning flags for cadence control, and `LIYIELD_RPC_URL` or `LIYIELD_RPC_URL_<chainId>` for chain RPC access.
 
 Current default strategy:
 
