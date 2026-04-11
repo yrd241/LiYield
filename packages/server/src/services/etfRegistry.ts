@@ -1,5 +1,8 @@
-import { defaultEarnTargets, defaultEtfId, defaultEtfs, defaultStrategies } from "../config.js";
-import type { EarnTargetConfig, EtfConfig, EtfStrategyConfig } from "../types.js";
+import { defaultEarnTargets, defaultEtfId, defaultEtfs, defaultStrategies, serverConfig } from "../config.js";
+import type { EarnTargetConfig, EtfConfig, EtfStrategyConfig, WeightedVault } from "../types.js";
+import { fetchEarnVaults, type EarnClientDeps } from "./earn.js";
+
+const targetRegistry = new Map<string, EarnTargetConfig>(defaultEarnTargets.map((target) => [target.id, target]));
 
 export function getEtfConfig(etfId = defaultEtfId): EtfConfig {
   const etf = defaultEtfs.find((item) => item.id === etfId);
@@ -22,13 +25,138 @@ export function getStrategyConfig(strategyId: string): EtfStrategyConfig {
 }
 
 export function getTargetById(targetId: string): EarnTargetConfig {
-  const target = defaultEarnTargets.find((item) => item.id === targetId);
+  const target = targetRegistry.get(targetId);
   if (!target) {
     throw new Error(`Unknown target: ${targetId}`);
   }
   return target;
 }
 
-export function resolveCandidateTargets(strategy: EtfStrategyConfig): EarnTargetConfig[] {
-  return strategy.candidateTargetIds.map(getTargetById);
+function registerTargets(targets: readonly EarnTargetConfig[]) {
+  for (const target of targets) {
+    targetRegistry.set(target.id, target);
+  }
+}
+
+function slugify(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function inferCategory(input: {
+  tags: string[];
+  protocolName?: string;
+  name?: string;
+}): EarnTargetConfig["category"] {
+  const haystack = [...input.tags, input.protocolName ?? "", input.name ?? ""].join(" ").toLowerCase();
+  if (
+    haystack.includes("staking") ||
+    haystack.includes("restaking") ||
+    haystack.includes("lst") ||
+    haystack.includes("lsd")
+  ) {
+    return "staking";
+  }
+  if (haystack.includes("lend") || haystack.includes("borrow") || haystack.includes("money market")) {
+    return "lending";
+  }
+  return "vault";
+}
+
+function targetFromDiscoveryVault(vault: Awaited<ReturnType<typeof fetchEarnVaults>>[number]): EarnTargetConfig | null {
+  if (!vault.address || !vault.chainId) return null;
+
+  const protocol = vault.protocolName?.trim() || "Unknown";
+  const market = vault.name?.trim() || vault.lpTokenSymbol?.trim() || vault.address;
+  const id = slugify(vault.slug?.trim() || `${protocol}-${market}-${vault.chainId}`);
+
+  return {
+    id,
+    chain: vault.network?.trim() || `Chain ${vault.chainId}`,
+    chainId: vault.chainId,
+    protocol,
+    market,
+    category: inferCategory({ tags: vault.tags, protocolName: vault.protocolName, name: vault.name }),
+    toToken: vault.address,
+    expectedApy: vault.analytics.apyTotal ?? 0,
+    recentApy7d: vault.analytics.apy7d ?? vault.analytics.apyTotal ?? 0,
+    thesis: "Dynamically discovered from the LI.FI Earn market and ranked by trailing 7-day yield.",
+  };
+}
+
+export function targetFromWeightedVault(vault: WeightedVault): EarnTargetConfig {
+  const target: EarnTargetConfig = {
+    id: vault.targetId,
+    chain: vault.chain,
+    chainId: vault.chainId,
+    protocol: vault.project,
+    market: vault.market,
+    category: vault.category,
+    toToken: vault.toToken,
+    expectedApy: vault.apy,
+    recentApy7d: vault.recentApy7d,
+    thesis: vault.thesis,
+  };
+  registerTargets([target]);
+  return target;
+}
+
+export async function resolveDynamicUniverseFromEarn(
+  strategy: EtfStrategyConfig,
+  cacheTtlMs: number,
+  deps: EarnClientDeps = {}
+): Promise<EarnTargetConfig[]> {
+  if (strategy.dynamicUniverse?.source !== "lifi-earn") return [];
+
+  const results = await Promise.all(
+    strategy.dynamicUniverse.queries.map((query) =>
+      fetchEarnVaults(
+        {
+          chainId: query.chainId,
+          asset: query.asset,
+          protocol: query.protocol,
+          sortBy: query.sortBy,
+          limit: query.limit,
+        },
+        cacheTtlMs,
+        deps
+      )
+    )
+  );
+
+  const deduped = new Map<string, EarnTargetConfig>();
+  for (const vault of results.flat()) {
+    if (strategy.dynamicUniverse.transactionalOnly && !vault.isTransactional) continue;
+    if (strategy.dynamicUniverse.redeemableOnly && !vault.isRedeemable) continue;
+    const normalized = targetFromDiscoveryVault(vault);
+    if (!normalized) continue;
+    deduped.set(normalized.id, normalized);
+  }
+
+  const targets = [...deduped.values()];
+  registerTargets(targets);
+  return targets;
+}
+
+export async function resolveCandidateTargets(
+  strategy: EtfStrategyConfig,
+  cacheTtlMs: number
+): Promise<EarnTargetConfig[]> {
+  const dynamicTargets = serverConfig.dynamicUniverseEnabled
+    ? await resolveDynamicUniverseFromEarn(strategy, cacheTtlMs)
+    : [];
+  if (dynamicTargets.length > 0) {
+    return dynamicTargets;
+  }
+
+  if (strategy.dynamicUniverse?.fallbackToStatic === false && strategy.dynamicUniverse) {
+    return [];
+  }
+
+  const staticTargets = strategy.candidateTargetIds.map(getTargetById);
+  registerTargets(staticTargets);
+  return staticTargets;
 }

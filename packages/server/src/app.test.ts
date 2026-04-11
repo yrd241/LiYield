@@ -6,6 +6,8 @@ import test from "node:test";
 
 import type { IndexSnapshot, WeightedVault } from "./types.js";
 import { createApp } from "./app.js";
+import { appendEarnDataSnapshot } from "./services/earnSnapshotStore.js";
+import { writeSnapshot } from "./services/snapshotFile.js";
 import { replaceManagedTerms } from "./terms/store.js";
 
 function vault(id: string): WeightedVault {
@@ -67,6 +69,7 @@ async function tempStorePaths() {
     keeperRunStore: { filePath: join(dir, "keeper-runs.sqlite") },
     oracleReportStore: { filePath: join(dir, "oracle-reports.sqlite") },
     earnSnapshotStore: { filePath: join(dir, "earn-snapshots.sqlite") },
+    snapshotStore: { filePath: join(dir, "snapshots.sqlite") },
     termStore: { filePath: join(dir, "terms.sqlite") },
   };
 }
@@ -86,6 +89,42 @@ test("GET /api/etfs returns configured ETFs without external network calls", asy
   assert.equal(body.etfs.length, 1);
   assert.equal(body.etfs[0].id, "liyield-core");
   assert.equal(body.etfs[0].strategyId, "weekly-top3-apy7d");
+});
+
+test("GET /api/index returns the persisted rebalance snapshot from the database", async () => {
+  const stores = await tempStorePaths();
+  await writeSnapshot(snapshot(), stores.snapshotStore);
+
+  const res = await createApp(stores).request("/api/index?etfId=liyield-core&mode=strategy");
+
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as IndexSnapshot;
+  assert.equal(body.computedAt, "2026-04-08T00:00:00.000Z");
+  assert.equal(body.vaults[0].targetId, "morpho");
+});
+
+test("GET /api/earn/targets returns the persisted rebalance candidate catalog from the database", async () => {
+  const stores = await tempStorePaths();
+  await appendEarnDataSnapshot(
+    {
+      snapshotId: "earn:liyield-core:2026-04-08T00:00:00.000Z",
+      computedAt: "2026-04-08T00:00:00.000Z",
+      etfId: "liyield-core",
+      mode: "strategy",
+      strategyId: "weekly-top3-apy7d",
+      selectedTargetIds: ["morpho"],
+      vaults: [vault("morpho"), { ...vault("renzo"), selectedByStrategy: false, weightBps: 0 }],
+    },
+    stores.earnSnapshotStore
+  );
+
+  const res = await createApp(stores).request("/api/earn/targets?etfId=liyield-core");
+
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { targets: WeightedVault[] };
+  assert.equal(body.targets.length, 2);
+  assert.equal(body.targets[0].targetId, "morpho");
+  assert.equal(body.targets[1].targetId, "renzo");
 });
 
 test("POST /api/keeper/execute-allocation-plan returns dry-run execution plan", async () => {

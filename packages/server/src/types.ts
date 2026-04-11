@@ -16,6 +16,22 @@ export type EarnTargetConfig = {
   thesis: string;
 };
 
+export type EarnUniverseQuery = {
+  chainId?: number;
+  asset?: string;
+  protocol?: string;
+  sortBy?: "apy" | "tvl";
+  limit?: number;
+};
+
+export type DynamicUniverseConfig = {
+  source: "lifi-earn";
+  queries: EarnUniverseQuery[];
+  transactionalOnly?: boolean;
+  redeemableOnly?: boolean;
+  fallbackToStatic?: boolean;
+};
+
 export type EtfStrategyConfig = {
   id: string;
   name: string;
@@ -26,6 +42,7 @@ export type EtfStrategyConfig = {
   selectionTopN: number;
   weighting: StrategyWeighting;
   candidateTargetIds: string[];
+  dynamicUniverse?: DynamicUniverseConfig;
 };
 
 export type EtfConfig = {

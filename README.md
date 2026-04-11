@@ -537,6 +537,7 @@ Current default strategy:
 - Selection count: top 3 pools
 - Weighting: equal weight across the selected 3 pools
 - Exit rule: pools that are no longer in the top 3 are removed on rebalance
+- Candidate universe: dynamically discovered from the LI.FI Earn market and filtered by the strategy's `dynamicUniverse` query; local `defaultEarnTargets` / `candidateTargetIds` act as fallback seed data when discovery is unavailable or explicitly disabled
 
 Current price recording behavior:
 

@@ -55,17 +55,19 @@ import {
 } from "./oracle/service.js";
 import { buildAllocationPlan, type AllocationPlanDeps } from "./services/allocationPlan.js";
 import { fetchEarnPortfolioPositions, fetchEarnVaults } from "./services/earn.js";
-import { recordEarnDataSnapshot, type EarnSnapshotDeps } from "./services/earnSnapshot.js";
+import { recordEarnDataSnapshot, recordPersistedEarnDataSnapshot, type EarnSnapshotDeps } from "./services/earnSnapshot.js";
 import {
+  readLatestEarnDataSnapshot,
   readEarnDataSnapshots,
   type EarnSnapshotStoreOptions,
 } from "./services/earnSnapshotStore.js";
 import { listEtfs } from "./services/etfRegistry.js";
-import { buildIndexSnapshot, buildTargetCatalog } from "./services/indexEngine.js";
+import { buildIndexSnapshot } from "./services/indexEngine.js";
 import { getPriceHistory, getRealtimePrice } from "./services/price.js";
 import { diffSnapshots } from "./services/rebalance.js";
 import { refreshEtfSnapshot } from "./services/refresh.js";
 import { readLastSnapshot } from "./services/snapshotFile.js";
+import type { SqliteStoreOptions } from "./services/sqlite.js";
 import { ensureTermLifecycle, listManagedTermsWithStatus, resolveSettlementTerm } from "./terms/service.js";
 import { type TermStoreOptions } from "./terms/store.js";
 import { configureManagedTermOnchain } from "./terms/onchain.js";
@@ -157,6 +159,7 @@ export type AppDeps = {
   marketOraclePublisher?: MarketOraclePublisher;
   earnSnapshot?: EarnSnapshotDeps;
   earnSnapshotStore?: EarnSnapshotStoreOptions;
+  snapshotStore?: SqliteStoreOptions;
   termStore?: TermStoreOptions;
   termLifecycleRunner?: typeof ensureTermLifecycle;
 };
@@ -295,17 +298,26 @@ export function createApp(deps: AppDeps = {}): Hono {
   app.get("/api/index", async (c) => {
     const mode = modeSchema.parse(c.req.query("mode") ?? "strategy");
     const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
-    const snap = await buildIndexSnapshot(serverConfig.lifiCacheTtlMs, mode, etfId);
+    if (mode !== "strategy") {
+      return c.json({ error: "Only persisted strategy snapshots are available from the database" }, 400);
+    }
+    const snap = await readLastSnapshot(etfId, deps.snapshotStore);
+    if (!snap) {
+      return c.json({ error: "No persisted rebalance snapshot found. Run a rebalance first." }, 404);
+    }
     return c.json(snap);
   });
 
   app.get("/api/earn/targets", async (c) => {
     const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
-    const targets = await buildTargetCatalog(serverConfig.lifiCacheTtlMs, etfId);
+    const snapshot = await readLatestEarnDataSnapshot(etfId, deps.earnSnapshotStore);
+    if (!snapshot) {
+      return c.json({ error: "No persisted rebalance target catalog found. Run a rebalance first." }, 404);
+    }
     return c.json({
-      computedAt: new Date().toISOString(),
+      computedAt: snapshot.computedAt,
       etfId,
-      targets,
+      targets: snapshot.vaults,
     });
   });
 
@@ -385,14 +397,17 @@ export function createApp(deps: AppDeps = {}): Hono {
 
   app.get("/api/etfs/:etfId/price", async (c) => {
     const etfId = etfIdSchema.parse(c.req.param("etfId") ?? defaultEtfId);
-    const price = await getRealtimePrice(etfId);
+    const price = await getRealtimePrice(etfId, deps.snapshotStore);
+    if (!price) {
+      return c.json({ error: "No persisted rebalance snapshot found. Run a rebalance first." }, 404);
+    }
     return c.json(price);
   });
 
   app.get("/api/etfs/:etfId/price/history", async (c) => {
     const etfId = etfIdSchema.parse(c.req.param("etfId") ?? defaultEtfId);
     const limit = Math.max(0, Number(c.req.query("limit")) || serverConfig.priceHistoryLimit);
-    const history = await getPriceHistory(etfId, limit);
+    const history = await getPriceHistory(etfId, limit, deps.snapshotStore);
     return c.json({ etfId, history });
   });
 
@@ -561,17 +576,31 @@ export function createApp(deps: AppDeps = {}): Hono {
   app.post("/api/admin/refresh", adminAuth, async (c) => {
     const mode = modeSchema.parse(c.req.query("mode") ?? "strategy");
     const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
-    const snap = await refreshEtfSnapshot(etfId, mode);
+    const snap = await refreshEtfSnapshot(etfId, mode, deps.snapshotStore);
+    if (!snap) {
+      return c.json({ error: "No persisted rebalance snapshot found. Run a rebalance first." }, 409);
+    }
     return c.json({ saved: true, snapshot: snap });
   });
 
   app.post("/api/admin/earn-snapshot", adminAuth, async (c) => {
     const mode = modeSchema.parse(c.req.query("mode") ?? "strategy");
     const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
-    const snapshot = await recordEarnDataSnapshot(etfId, mode, {
+    let snapshot = await recordPersistedEarnDataSnapshot(etfId, {
       ...deps.earnSnapshot,
       store: deps.earnSnapshot?.store ?? deps.earnSnapshotStore,
+      snapshotStore: deps.snapshotStore,
     });
+    if (!snapshot && deps.earnSnapshot) {
+      snapshot = await recordEarnDataSnapshot(etfId, mode, {
+        ...deps.earnSnapshot,
+        store: deps.earnSnapshot.store ?? deps.earnSnapshotStore,
+        snapshotStore: deps.snapshotStore,
+      });
+    }
+    if (!snapshot) {
+      return c.json({ error: "No persisted rebalance snapshot found. Run a rebalance first." }, 409);
+    }
     return c.json({ saved: true, snapshot });
   });
 
@@ -590,7 +619,7 @@ export function createApp(deps: AppDeps = {}): Hono {
 
   app.get("/api/admin/snapshot", adminAuth, async (c) => {
     const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
-    const snap = await readLastSnapshot(etfId);
+    const snap = await readLastSnapshot(etfId, deps.snapshotStore);
     if (!snap) return c.json({ snapshot: null });
     return c.json({ snapshot: snap });
   });
@@ -598,7 +627,7 @@ export function createApp(deps: AppDeps = {}): Hono {
   app.get("/api/keeper/rebalance", adminAuth, async (c) => {
     const mode = modeSchema.parse(c.req.query("mode") ?? "strategy");
     const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
-    const prev = await readLastSnapshot(etfId);
+    const prev = await readLastSnapshot(etfId, deps.snapshotStore);
     const next = await buildIndexSnapshot(serverConfig.lifiCacheTtlMs, mode, etfId);
     const diff = diffSnapshots(prev, next);
     const keeperPlan = buildKeeperRebalancePlan(diff);

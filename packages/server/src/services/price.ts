@@ -1,10 +1,14 @@
 import { defaultEtfId, serverConfig } from "../config.js";
 import type { EtfPricePoint } from "../types.js";
-import { buildIndexSnapshot } from "./indexEngine.js";
-import { readPriceHistory } from "./snapshotFile.js";
+import { readLastSnapshot, readPriceHistory } from "./snapshotFile.js";
+import type { SqliteStoreOptions } from "./sqlite.js";
 
-export async function getRealtimePrice(etfId = defaultEtfId): Promise<EtfPricePoint> {
-  const snapshot = await buildIndexSnapshot(serverConfig.lifiCacheTtlMs, "strategy", etfId);
+export async function getRealtimePrice(
+  etfId = defaultEtfId,
+  store: SqliteStoreOptions = {}
+): Promise<EtfPricePoint | null> {
+  const snapshot = await readLastSnapshot(etfId, store);
+  if (!snapshot) return null;
   return {
     etfId: snapshot.etf.id,
     timestamp: snapshot.computedAt,
@@ -14,8 +18,12 @@ export async function getRealtimePrice(etfId = defaultEtfId): Promise<EtfPricePo
   };
 }
 
-export async function getPriceHistory(etfId = defaultEtfId, limit = serverConfig.priceHistoryLimit): Promise<EtfPricePoint[]> {
-  const history = await readPriceHistory(etfId);
+export async function getPriceHistory(
+  etfId = defaultEtfId,
+  limit = serverConfig.priceHistoryLimit,
+  store: SqliteStoreOptions = {}
+): Promise<EtfPricePoint[]> {
+  const history = await readPriceHistory(etfId, store);
   if (limit <= 0) return history;
   return history.slice(-limit);
 }

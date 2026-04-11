@@ -558,6 +558,7 @@ cd packages/server && npm install && npm run dev
 - 选择数量：Top 3 资金池
 - 权重方式：3 个入选池等权
 - 退出规则：不在 Top 3 中的池子在调仓时退出
+- 候选池 universe：默认从 LI.FI Earn 市场动态发现，并按 strategy 的 `dynamicUniverse` 查询条件做筛选；本地 `defaultEarnTargets` / `candidateTargetIds` 只作为 discovery 不可用或被显式关闭时的回退候选集
 
 当前价格记录方式：
 

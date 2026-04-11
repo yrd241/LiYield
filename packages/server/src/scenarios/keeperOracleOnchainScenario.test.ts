@@ -142,6 +142,7 @@ async function runOnchainScenario(input: ScenarioInput = {}): Promise<ScenarioSu
         stdio: ["ignore", "pipe", "pipe"],
         env: {
           ...process.env,
+          LIYIELD_DYNAMIC_UNIVERSE_ENABLED: "false",
           LIYIELD_KEEPER_DEPLOYMENT_FILE: deploymentFile,
           LIYIELD_KEEPER_PRIVATE_KEY: ANVIL_PRIVATE_KEY,
           LIYIELD_ORACLE_PRIVATE_KEY: ANVIL_PRIVATE_KEY,

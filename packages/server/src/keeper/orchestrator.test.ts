@@ -118,6 +118,7 @@ test("runKeeperCycle builds enter allocation from vault idle assets and executes
   const result = await runKeeperCycle("liyield-core", {
     readLastSnapshot: async () => null,
     snapshotBuilder: async () => next,
+    targetCatalogBuilder: async () => [vault("morpho-steakhouse-usdc-base", 10000, true)],
     readInvestableAssets: async () => 500n,
     readVaultAssetAddress: async () => "0x5FbDB2315678afecb367f032d93F642f64180aa3",
     readVaultChainId: () => 31337,

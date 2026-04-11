@@ -2,6 +2,8 @@ import process from "node:process";
 
 import type { EarnTargetConfig, EtfConfig, EtfStrategyConfig } from "./types.js";
 
+const isNodeTestRuntime = process.execArgv.includes("--test");
+
 export const defaultEarnTargets: readonly EarnTargetConfig[] = [
   {
     id: "ethena-susde-ethereum",
@@ -76,6 +78,15 @@ export const defaultStrategies: readonly EtfStrategyConfig[] = [
     selectionTopN: 3,
     weighting: "equal",
     candidateTargetIds: defaultEarnTargets.map((target) => target.id),
+    dynamicUniverse: {
+      source: "lifi-earn",
+      queries: [
+        { sortBy: "apy", limit: 100 },
+      ],
+      transactionalOnly: true,
+      redeemableOnly: true,
+      fallbackToStatic: true,
+    },
   },
 ] as const;
 
@@ -105,6 +116,10 @@ export const serverConfig = {
   lifiApiBaseUrl: process.env.LIFI_API_BASE_URL ?? "https://li.quest/v1",
   /** Base URL for LI.FI Earn Data API. */
   lifiEarnApiBaseUrl: process.env.LIFI_EARN_API_BASE_URL ?? "https://earn.li.fi/v1",
+  /** Enable dynamic candidate-universe discovery from LI.FI Earn. Defaults to off under node --test. */
+  dynamicUniverseEnabled: process.env.LIYIELD_DYNAMIC_UNIVERSE_ENABLED
+    ? process.env.LIYIELD_DYNAMIC_UNIVERSE_ENABLED !== "false"
+    : !isNodeTestRuntime,
   /** Default history length returned by the price history endpoint. */
   priceHistoryLimit: Number(process.env.LIYIELD_PRICE_HISTORY_LIMIT) || 52,
   /** Enable background snapshot + price recording on an interval. */

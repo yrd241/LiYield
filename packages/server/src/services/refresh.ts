@@ -1,18 +1,27 @@
 import { defaultEtfId, serverConfig } from "../config.js";
 import { listEtfs } from "./etfRegistry.js";
-import { buildIndexSnapshot } from "./indexEngine.js";
-import { appendPriceHistory, writeSnapshot } from "./snapshotFile.js";
+import { appendPriceHistory, readLastSnapshot } from "./snapshotFile.js";
+import type { SqliteStoreOptions } from "./sqlite.js";
 
-export async function refreshEtfSnapshot(etfId = defaultEtfId, mode: "strategy" | "equal" = "strategy") {
-  const snap = await buildIndexSnapshot(0, mode, etfId);
-  await writeSnapshot(snap);
+export async function refreshEtfSnapshot(
+  etfId = defaultEtfId,
+  mode: "strategy" | "equal" = "strategy",
+  store: SqliteStoreOptions = {}
+) {
+  if (mode !== "strategy") {
+    throw new Error("Only persisted strategy snapshots can be refreshed");
+  }
+
+  const snap = await readLastSnapshot(etfId, store);
+  if (!snap) return null;
+
   await appendPriceHistory({
     etfId: snap.etf.id,
-    timestamp: snap.computedAt,
+    timestamp: new Date().toISOString(),
     priceUsd: snap.priceUsd,
     navUsd: snap.totalTvlUsd,
     totalShares: snap.totalShares,
-  });
+  }, store);
   return snap;
 }
 
@@ -27,6 +36,7 @@ export function startAutoRefreshScheduler(): NodeJS.Timeout | null {
     for (const etfId of etfIds) {
       try {
         const snap = await refreshEtfSnapshot(etfId, "strategy");
+        if (!snap) continue;
         console.info(
           `Recorded ETF price point for ${snap.etf.symbol} at ${snap.computedAt} (price=${snap.priceUsd.toFixed(6)})`
         );

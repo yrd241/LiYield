@@ -91,7 +91,7 @@ export async function buildLifiPortfolioValuationReport(
 ): Promise<{ owner: string; report: ValuationReport }> {
   const etf = getEtfConfig(etfId);
   const strategy = getStrategyConfig(etf.strategyId);
-  const targets = resolveCandidateTargets(strategy);
+  const targets = await resolveCandidateTargets(strategy, serverConfig.lifiCacheTtlMs);
   const owner = deps.portfolioOwner?.() ?? oraclePortfolioOwner();
   const portfolioFetcher = deps.portfolioFetcher ?? fetchEarnPortfolioPositions;
   const managedPositionsReader = deps.managedPositionsReader ?? readManagedPositionsByTarget;

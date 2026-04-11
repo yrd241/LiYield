@@ -1,7 +1,9 @@
 import { serverConfig } from "../config.js";
 import { fetchEarnPortfolioPositions } from "../services/earn.js";
-import { getTargetById } from "../services/etfRegistry.js";
-import { buildIndexSnapshot } from "../services/indexEngine.js";
+import { createEarnDataSnapshot } from "../services/earnSnapshot.js";
+import { type EarnSnapshotStoreOptions, appendEarnDataSnapshot } from "../services/earnSnapshotStore.js";
+import { targetFromWeightedVault } from "../services/etfRegistry.js";
+import { buildIndexSnapshot, buildTargetCatalog } from "../services/indexEngine.js";
 import { fetchQuoteSummary, type QuoteRequest } from "../services/lifi.js";
 import { diffSnapshots } from "../services/rebalance.js";
 import { readLastSnapshot, writeSnapshot } from "../services/snapshotFile.js";
@@ -41,6 +43,8 @@ export type KeeperCycleDeps = {
   keeperRecipientAddress?: () => string;
   vaultAddress?: () => string;
   managedPositionsReader?: typeof readManagedPositionsByTarget;
+  targetCatalogBuilder?: typeof buildTargetCatalog;
+  earnSnapshotStore?: EarnSnapshotStoreOptions;
   persistSnapshot?: boolean;
 };
 
@@ -61,6 +65,14 @@ function portfolioBalanceByTarget(
 ): EarnPortfolioPosition | null {
   const normalized = targetToken.toLowerCase();
   return positions.find((position) => position.assetAddress.toLowerCase() === normalized) ?? null;
+}
+
+function resolveTaskTarget(taskId: string, previousSnapshot: IndexSnapshot | null, nextSnapshot: IndexSnapshot) {
+  const fromPrevious = previousSnapshot?.vaults.find((vault) => vault.targetId === taskId);
+  if (fromPrevious) return targetFromWeightedVault(fromPrevious);
+  const fromNext = nextSnapshot.vaults.find((vault) => vault.targetId === taskId);
+  if (fromNext) return targetFromWeightedVault(fromNext);
+  throw new Error(`Target metadata unavailable for keeper task: ${taskId}`);
 }
 
 function computePartialAmount(total: bigint, previousWeightBps: number, nextWeightBps: number): bigint {
@@ -120,7 +132,7 @@ export async function buildKeeperExitTasks(
     keeperPlan.tasks
       .filter((task) => task.kind === "exit" || (task.kind === "rebalance" && task.deltaWeightBps < 0))
       .map(async (task, index) => {
-        const target = getTargetById(task.poolId);
+        const target = resolveTaskTarget(task.poolId, previousSnapshot, nextSnapshot);
         const matchedPosition = portfolioBalanceByTarget(portfolio, target.toToken);
         const sourceBalance = matchedPosition ? BigInt(matchedPosition.balanceNative) : 0n;
         const amount = computePartialAmount(sourceBalance, task.previousWeightBps, task.nextWeightBps);
@@ -223,6 +235,8 @@ export async function runKeeperCycle(
 
   if (!options.dryRun && (deps.persistSnapshot ?? true)) {
     await (deps.writeSnapshot ?? writeSnapshot)(nextSnapshot);
+    const targetCatalog = await (deps.targetCatalogBuilder ?? buildTargetCatalog)(serverConfig.lifiCacheTtlMs, etfId);
+    await appendEarnDataSnapshot(createEarnDataSnapshot(nextSnapshot, targetCatalog), deps.earnSnapshotStore);
   }
 
   return {

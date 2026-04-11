@@ -131,7 +131,7 @@ export async function buildIndexSnapshot(
 ): Promise<IndexSnapshot> {
   const etf = getEtfConfig(etfId);
   const strategy = getStrategyConfig(etf.strategyId);
-  const candidateTargets = resolveCandidateTargets(strategy);
+  const candidateTargets = await resolveCandidateTargets(strategy, cacheTtlMs);
   const earnVaults = await loadEarnVaults(candidateTargets, cacheTtlMs);
   const runtimeTargets = applyEarnRuntimeData(candidateTargets, earnVaults);
   const selectedTargets = selectTargets(runtimeTargets, mode, strategy.selectionTopN);
@@ -162,7 +162,7 @@ export async function buildIndexSnapshot(
 export async function buildTargetCatalog(cacheTtlMs: number, etfId = defaultEtfId): Promise<WeightedVault[]> {
   const etf = getEtfConfig(etfId);
   const strategy = getStrategyConfig(etf.strategyId);
-  const candidateTargets = resolveCandidateTargets(strategy);
+  const candidateTargets = await resolveCandidateTargets(strategy, cacheTtlMs);
   const earnVaults = await loadEarnVaults(candidateTargets, cacheTtlMs);
   const runtimeTargets = applyEarnRuntimeData(candidateTargets, earnVaults);
   const selectedTargets = selectTargets(runtimeTargets, "strategy", strategy.selectionTopN);

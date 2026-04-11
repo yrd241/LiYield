@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
 
+import { serverConfig } from "../config.js";
 import { getTargetById } from "../services/etfRegistry.js";
 import { appendValuationReport } from "./reportStore.js";
 import { buildValuationReport } from "./reporter.js";
@@ -21,6 +22,9 @@ async function termStoreOptions() {
 }
 
 test("buildLifiPortfolioValuationReport maps LI.FI portfolio values onto managed positions", async () => {
+  const previous = serverConfig.dynamicUniverseEnabled;
+  serverConfig.dynamicUniverseEnabled = false;
+  try {
   const morpho = getTargetById("morpho-steakhouse-usdc-base");
   const renzo = getTargetById("renzo-ezeth-ethereum");
   const { owner, report } = await buildLifiPortfolioValuationReport("liyield-core", {
@@ -112,6 +116,9 @@ test("buildLifiPortfolioValuationReport maps LI.FI portfolio values onto managed
     { targetId: morpho.id, value: "150000000000000000000" },
     { targetId: renzo.id, value: "90000000000000000000" },
   ]);
+  } finally {
+    serverConfig.dynamicUniverseEnabled = previous;
+  }
 });
 
 test("runOracleSettlementCycle derives settlement from stored valuation reports", async () => {

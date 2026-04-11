@@ -1,8 +1,8 @@
 import { defaultEtfId } from "../config.js";
 import type { EtfPricePoint, IndexSnapshot } from "../types.js";
-import { withSqlite } from "./sqlite.js";
+import { type SqliteStoreOptions, withSqlite } from "./sqlite.js";
 
-function initSnapshotTables(): void {
+function initSnapshotTables(options: SqliteStoreOptions = {}): void {
   withSqlite((db) => {
     db.exec(`
       CREATE TABLE IF NOT EXISTS latest_snapshots (
@@ -18,20 +18,23 @@ function initSnapshotTables(): void {
         payload TEXT NOT NULL
       );
     `);
-  });
+  }, options);
 }
 
-export async function readLastSnapshot(etfId = defaultEtfId): Promise<IndexSnapshot | null> {
-  initSnapshotTables();
+export async function readLastSnapshot(
+  etfId = defaultEtfId,
+  options: SqliteStoreOptions = {}
+): Promise<IndexSnapshot | null> {
+  initSnapshotTables(options);
   return withSqlite((db) => {
     const row = db.prepare("SELECT payload FROM latest_snapshots WHERE etf_id = ?").get(etfId);
     if (!row) return null;
     return JSON.parse(String(row.payload)) as IndexSnapshot;
-  });
+  }, options);
 }
 
-export async function writeSnapshot(snap: IndexSnapshot): Promise<void> {
-  initSnapshotTables();
+export async function writeSnapshot(snap: IndexSnapshot, options: SqliteStoreOptions = {}): Promise<void> {
+  initSnapshotTables(options);
   withSqlite((db) => {
     db.prepare(
       `
@@ -42,21 +45,24 @@ export async function writeSnapshot(snap: IndexSnapshot): Promise<void> {
           payload = excluded.payload
       `
     ).run(snap.etf.id, snap.computedAt, JSON.stringify(snap));
-  });
+  }, options);
 }
 
-export async function readPriceHistory(etfId = defaultEtfId): Promise<EtfPricePoint[]> {
-  initSnapshotTables();
+export async function readPriceHistory(
+  etfId = defaultEtfId,
+  options: SqliteStoreOptions = {}
+): Promise<EtfPricePoint[]> {
+  initSnapshotTables(options);
   return withSqlite((db) => {
     const rows = db
       .prepare("SELECT payload FROM price_history WHERE etf_id = ? ORDER BY timestamp ASC, id ASC")
       .all(etfId);
     return rows.map((row) => JSON.parse(String(row.payload)) as EtfPricePoint);
-  });
+  }, options);
 }
 
-export async function appendPriceHistory(point: EtfPricePoint): Promise<void> {
-  initSnapshotTables();
+export async function appendPriceHistory(point: EtfPricePoint, options: SqliteStoreOptions = {}): Promise<void> {
+  initSnapshotTables(options);
   withSqlite((db) => {
     db.prepare(
       `
@@ -64,5 +70,5 @@ export async function appendPriceHistory(point: EtfPricePoint): Promise<void> {
         VALUES (?, ?, ?)
       `
     ).run(point.etfId, point.timestamp, JSON.stringify(point));
-  });
+  }, options);
 }

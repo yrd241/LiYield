@@ -1,3 +1,4 @@
+import { serverConfig } from "../config.js";
 import type { AllocationPlan, AllocationPlanItem, AllocationPlanRequest, WeightedVault } from "../types.js";
 import { buildIndexSnapshot } from "./indexEngine.js";
 import { fetchQuoteSummary, type QuoteRequest } from "./lifi.js";
@@ -30,7 +31,7 @@ export async function buildAllocationPlan(req: AllocationPlanRequest, deps: Allo
   const recipientAddress = req.recipientAddress ?? req.treasuryAddress;
   const snapshotBuilder = deps.snapshotBuilder ?? buildIndexSnapshot;
   const quoteFetcher = deps.quoteFetcher ?? fetchQuoteSummary;
-  const snapshot = await snapshotBuilder(0, mode, req.etfId);
+  const snapshot = await snapshotBuilder(serverConfig.lifiCacheTtlMs, mode, req.etfId);
   const splitAmounts = splitWeightedAmounts(total, snapshot.vaults);
 
   const allocations: AllocationPlanItem[] = await Promise.all(

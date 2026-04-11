@@ -88,3 +88,11 @@ export async function readEarnDataSnapshots(
     return filtered.slice(0, input.limit);
   }, options);
 }
+
+export async function readLatestEarnDataSnapshot(
+  etfId: string,
+  options: EarnSnapshotStoreOptions = {}
+): Promise<EarnDataSnapshot | null> {
+  const [latest] = await readEarnDataSnapshots({ etfId, limit: 1 }, options);
+  return latest ?? null;
+}
