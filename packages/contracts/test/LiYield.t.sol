@@ -53,6 +53,7 @@ contract LiYieldTest is Test {
         vault.deposit(200e18, owner);
         vault.approve(address(market), type(uint256).max);
         market.seedSettlementLiquidity(100e18);
+        market.fundInsurance(20e18);
         market.configureTerm(termId, 500, 1000);
         vm.stopPrank();
     }
@@ -73,8 +74,8 @@ contract LiYieldTest is Test {
         (, , , , , uint256 fixedRateBps, bool settled) = market.positions(positionId);
         assertEq(fixedRateBps, quotedRateBps);
         assertTrue(settled);
-        assertEq(market.collateralBalance(alice), 10.2e18);
-        assertEq(market.availableCollateral(alice), 10.2e18);
+        assertEq(market.collateralBalance(alice), 10.217e18);
+        assertEq(market.availableCollateral(alice), 10.217e18);
         assertEq(market.lockedCollateral(alice), 0);
     }
 
@@ -91,8 +92,8 @@ contract LiYieldTest is Test {
 
         market.settlePosition(positionId);
 
-        assertEq(market.collateralBalance(alice), 9.6e18);
-        assertEq(market.availableCollateral(alice), 9.6e18);
+        assertEq(market.collateralBalance(alice), 9.617e18);
+        assertEq(market.availableCollateral(alice), 9.617e18);
         assertEq(market.lockedCollateral(alice), 0);
     }
 
@@ -134,5 +135,66 @@ contract LiYieldTest is Test {
         vm.expectRevert(YieldSwapMarket.RateSlippage.selector);
         market.openLongYield(termId, 2e18, 10e18, staleQuote);
         vm.stopPrank();
+    }
+
+    function test_getAccountHealthBecomesLiquidatable() public {
+        vm.startPrank(alice);
+        vault.approve(address(market), type(uint256).max);
+        market.depositCollateral(2e18);
+        uint256 quotedRateBps = market.quoteFixedRateBps(termId, YieldSwapMarket.Side.LongYield, 10e18);
+        market.openLongYield(termId, 2e18, 10e18, quotedRateBps);
+        vm.stopPrank();
+
+        vm.prank(owner);
+        market.updateMarkRate(termId, 1200);
+
+        (int256 equity, uint256 marginRatioBps, bool isLiquidatable) =
+            market.getAccountHealth(alice, termId);
+
+        assertEq(equity, 1383e15);
+        assertEq(marginRatioBps, 1383);
+        assertTrue(isLiquidatable);
+    }
+
+    function test_liquidatePositionPartial() public {
+        vm.startPrank(alice);
+        vault.approve(address(market), type(uint256).max);
+        market.depositCollateral(2e18);
+        uint256 quotedRateBps = market.quoteFixedRateBps(termId, YieldSwapMarket.Side.LongYield, 10e18);
+        uint256 positionId = market.openLongYield(termId, 2e18, 10e18, quotedRateBps);
+        vm.stopPrank();
+
+        vm.prank(owner);
+        market.updateMarkRate(termId, 1200);
+
+        uint256 bobBalanceBefore = vault.balanceOf(bob);
+        vm.prank(bob);
+        market.liquidatePosition(positionId, 5e18);
+
+        (, , , uint256 remainingCollateral, uint256 remainingNotional, , bool settled) =
+            market.positions(positionId);
+        assertEq(remainingCollateral, 1e18);
+        assertEq(remainingNotional, 5e18);
+        assertFalse(settled);
+        assertEq(market.lockedCollateral(alice), 1e18);
+        assertEq(market.collateralBalance(alice), 16415e14);
+        assertEq(market.insuranceFundBalance(), 20025e15);
+        assertEq(vault.balanceOf(bob), bobBalanceBefore + 25e15);
+    }
+
+    function test_cannotLiquidateHealthyPosition() public {
+        vm.startPrank(alice);
+        vault.approve(address(market), type(uint256).max);
+        market.depositCollateral(5e18);
+        uint256 quotedRateBps = market.quoteFixedRateBps(termId, YieldSwapMarket.Side.LongYield, 10e18);
+        uint256 positionId = market.openLongYield(termId, 2e18, 10e18, quotedRateBps);
+        vm.stopPrank();
+
+        vm.prank(owner);
+        market.updateMarkRate(termId, 700);
+
+        vm.expectRevert(YieldSwapMarket.PositionNotLiquidatable.selector);
+        vm.prank(bob);
+        market.liquidatePosition(positionId, 5e18);
     }
 }

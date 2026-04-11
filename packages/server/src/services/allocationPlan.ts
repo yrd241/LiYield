@@ -1,31 +1,48 @@
 import type { AllocationPlan, AllocationPlanItem, AllocationPlanRequest, WeightedVault } from "../types.js";
 import { buildIndexSnapshot } from "./indexEngine.js";
-import { fetchQuoteSummary } from "./lifi.js";
+import { fetchQuoteSummary, type QuoteRequest } from "./lifi.js";
 
-function splitAmount(total: bigint, weightBps: number, assigned: bigint, isLast: boolean): bigint {
+export type QuoteFetcher = (req: QuoteRequest) => ReturnType<typeof fetchQuoteSummary>;
+export type SnapshotBuilder = typeof buildIndexSnapshot;
+
+export type AllocationPlanDeps = {
+  quoteFetcher?: QuoteFetcher;
+  snapshotBuilder?: SnapshotBuilder;
+};
+
+export function splitAmount(total: bigint, weightBps: number, assigned: bigint, isLast: boolean): bigint {
   if (isLast) return total - assigned;
   return (total * BigInt(weightBps)) / 10_000n;
 }
 
-export async function buildAllocationPlan(req: AllocationPlanRequest): Promise<AllocationPlan> {
+export function splitWeightedAmounts(total: bigint, vaults: readonly Pick<WeightedVault, "weightBps">[]): bigint[] {
+  let assigned = 0n;
+  return vaults.map((vault, index) => {
+    const amount = splitAmount(total, vault.weightBps, assigned, index === vaults.length - 1);
+    assigned += amount;
+    return amount;
+  });
+}
+
+export async function buildAllocationPlan(req: AllocationPlanRequest, deps: AllocationPlanDeps = {}): Promise<AllocationPlan> {
   const mode = req.mode ?? "strategy";
   const total = BigInt(req.investableAmount);
   const recipientAddress = req.recipientAddress ?? req.treasuryAddress;
-  const snapshot = await buildIndexSnapshot(0, mode, req.etfId);
+  const snapshotBuilder = deps.snapshotBuilder ?? buildIndexSnapshot;
+  const quoteFetcher = deps.quoteFetcher ?? fetchQuoteSummary;
+  const snapshot = await snapshotBuilder(0, mode, req.etfId);
+  const splitAmounts = splitWeightedAmounts(total, snapshot.vaults);
 
-  let assigned = 0n;
   const allocations: AllocationPlanItem[] = await Promise.all(
     snapshot.vaults.map(async (vault, index) => {
-      const allocatedAmount = splitAmount(total, vault.weightBps, assigned, index === snapshot.vaults.length - 1);
-      assigned += allocatedAmount;
-
       return quoteAllocation(vault, {
         treasuryChain: req.treasuryChain,
         treasuryToken: req.treasuryToken,
-        allocatedAmount: allocatedAmount.toString(),
+        allocatedAmount: splitAmounts[index].toString(),
         treasuryAddress: req.treasuryAddress,
         recipientAddress,
         slippage: req.slippage ?? 0.005,
+        quoteFetcher,
       });
     })
   );
@@ -55,10 +72,11 @@ async function quoteAllocation(
     treasuryAddress: string;
     recipientAddress: string;
     slippage: number;
+    quoteFetcher: QuoteFetcher;
   }
 ): Promise<AllocationPlanItem> {
   try {
-    const quote = await fetchQuoteSummary({
+    const quote = await input.quoteFetcher({
       fromChain: input.treasuryChain,
       toChain: vault.chainId,
       fromToken: input.treasuryToken,

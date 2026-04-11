@@ -32,9 +32,11 @@ contract YieldSwapMarket is Ownable {
     struct TermMarket {
         uint256 baseRateBps;
         uint256 rateScalarBps;
+        uint256 markRateBps;
         uint256 longOpenInterest;
         uint256 shortOpenInterest;
         bool isConfigured;
+        bool hasMarkRate;
     }
 
     error ZeroAddress();
@@ -45,22 +47,39 @@ contract YieldSwapMarket is Ownable {
     error InsufficientSettlementLiquidity();
     error TermNotConfigured();
     error RateSlippage();
+    error MarkRateNotAvailable();
+    error PositionNotLiquidatable();
+    error InvalidLiquidationSize();
 
     IERC20 public immutable liToken;
     SettlementIndex public immutable settlementIndex;
 
+    uint256 public constant BPS = 10_000;
+
     uint256 public nextPositionId;
     uint256 public settlementLiquidity;
+    uint256 public insuranceFundBalance;
+    uint256 public maintenanceMarginBps = 1_500;
+    uint256 public liquidationPenaltyBps = 500;
+    uint256 public maxLiquidationPortionBps = 5_000;
 
     mapping(uint256 positionId => Position position) public positions;
     mapping(address user => uint256 amount) public collateralBalance;
     mapping(address user => uint256 amount) public lockedCollateral;
     mapping(bytes32 termId => TermMarket market) public termMarkets;
+    mapping(address user => mapping(bytes32 termId => uint256[] positionIds)) private userTermPositionIds;
 
     event CollateralDeposited(address indexed user, uint256 amount);
     event CollateralWithdrawn(address indexed user, uint256 amount);
     event SettlementLiquiditySeeded(uint256 amount);
+    event InsuranceFunded(uint256 amount);
     event TermConfigured(bytes32 indexed termId, uint256 baseRateBps, uint256 rateScalarBps);
+    event MarkRateUpdated(bytes32 indexed termId, uint256 markRateBps);
+    event RiskParametersUpdated(
+        uint256 maintenanceMarginBps,
+        uint256 liquidationPenaltyBps,
+        uint256 maxLiquidationPortionBps
+    );
     event PositionOpened(
         uint256 indexed positionId,
         address indexed user,
@@ -75,6 +94,15 @@ contract YieldSwapMarket is Ownable {
         address indexed user,
         int256 pnl,
         uint256 realizedRateBps
+    );
+    event PositionLiquidated(
+        uint256 indexed positionId,
+        address indexed liquidator,
+        uint256 closedNotional,
+        uint256 markRateBps,
+        int256 pnl,
+        uint256 penaltyAmount,
+        uint256 remainingNotional
     );
 
     constructor(address liToken_, address settlementIndex_, address initialOwner)
@@ -114,6 +142,28 @@ contract YieldSwapMarket is Ownable {
         emit SettlementLiquiditySeeded(amount);
     }
 
+    function fundInsurance(uint256 amount) external onlyOwner {
+        liToken.safeTransferFrom(msg.sender, address(this), amount);
+        insuranceFundBalance += amount;
+        emit InsuranceFunded(amount);
+    }
+
+    function setRiskParameters(
+        uint256 maintenanceMarginBps_,
+        uint256 liquidationPenaltyBps_,
+        uint256 maxLiquidationPortionBps_
+    ) external onlyOwner {
+        maintenanceMarginBps = maintenanceMarginBps_;
+        liquidationPenaltyBps = liquidationPenaltyBps_;
+        maxLiquidationPortionBps = maxLiquidationPortionBps_;
+
+        emit RiskParametersUpdated(
+            maintenanceMarginBps_,
+            liquidationPenaltyBps_,
+            maxLiquidationPortionBps_
+        );
+    }
+
     function configureTerm(
         bytes32 termId,
         uint256 baseRateBps,
@@ -125,6 +175,18 @@ contract YieldSwapMarket is Ownable {
         termMarket.isConfigured = true;
 
         emit TermConfigured(termId, baseRateBps, rateScalarBps);
+    }
+
+    function updateMarkRate(bytes32 termId, uint256 markRateBps) external onlyOwner {
+        TermMarket storage termMarket = termMarkets[termId];
+        if (!termMarket.isConfigured) {
+            revert TermNotConfigured();
+        }
+
+        termMarket.markRateBps = markRateBps;
+        termMarket.hasMarkRate = true;
+
+        emit MarkRateUpdated(termId, markRateBps);
     }
 
     function quoteFixedRateBps(bytes32 termId, Side side, uint256 notional)
@@ -141,7 +203,7 @@ contract YieldSwapMarket is Ownable {
         int256 tradeSkew = side == Side.LongYield ? int256(notional) : -int256(notional);
         int256 postTradeSkew = openInterestSkew + tradeSkew;
 
-        uint256 effectiveLiquidity = settlementLiquidity;
+        uint256 effectiveLiquidity = settlementLiquidity + insuranceFundBalance;
         if (effectiveLiquidity == 0) {
             effectiveLiquidity = 1;
         }
@@ -154,6 +216,43 @@ contract YieldSwapMarket is Ownable {
         }
 
         return uint256(quotedRateBps);
+    }
+
+    function getAccountHealth(address user, bytes32 termId)
+        public
+        view
+        returns (int256 equity, uint256 marginRatioBps, bool isLiquidatable)
+    {
+        TermMarket memory termMarket = termMarkets[termId];
+        if (!termMarket.hasMarkRate) {
+            revert MarkRateNotAvailable();
+        }
+
+        uint256[] storage positionIds = userTermPositionIds[user][termId];
+        uint256 totalNotional;
+        int256 unrealizedPnl;
+
+        for (uint256 i = 0; i < positionIds.length; i++) {
+            Position storage position = positions[positionIds[i]];
+            if (position.settled) {
+                continue;
+            }
+
+            totalNotional += position.notional;
+            unrealizedPnl += _getMarkedPnl(position, termMarket.markRateBps);
+        }
+
+        equity = int256(collateralBalance[user]) + unrealizedPnl;
+        if (totalNotional == 0) {
+            return (equity, 0, false);
+        }
+
+        if (equity <= 0) {
+            return (equity, 0, true);
+        }
+
+        marginRatioBps = (uint256(equity) * BPS) / totalNotional;
+        isLiquidatable = marginRatioBps < maintenanceMarginBps;
     }
 
     function openLongYield(
@@ -172,6 +271,62 @@ contract YieldSwapMarket is Ownable {
         uint256 minAcceptedRateBps
     ) external returns (uint256 positionId) {
         return _openPosition(termId, Side.ShortYield, collateralAmount, notional, minAcceptedRateBps);
+    }
+
+    function liquidatePosition(uint256 positionId, uint256 closeNotional) external {
+        Position storage position = positions[positionId];
+        if (position.owner == address(0)) {
+            revert InvalidPosition();
+        }
+        if (position.settled) {
+            revert AlreadySettled();
+        }
+        if (closeNotional == 0 || closeNotional > position.notional) {
+            revert InvalidLiquidationSize();
+        }
+        if ((closeNotional * BPS) / position.notional > maxLiquidationPortionBps) {
+            revert InvalidLiquidationSize();
+        }
+
+        (, , bool isLiquidatable) = getAccountHealth(position.owner, position.termId);
+        if (!isLiquidatable) {
+            revert PositionNotLiquidatable();
+        }
+
+        TermMarket storage termMarket = termMarkets[position.termId];
+        uint256 markRateBps = termMarket.markRateBps;
+        uint256 collateralShare = (position.collateralAmount * closeNotional) / position.notional;
+        int256 signedPnl = _getMarkedPnlForSlice(position, markRateBps, closeNotional);
+        _applyLiquidationPnl(position.owner, signedPnl);
+        uint256 collectiblePenalty = _collectLiquidationPenalty(
+            position.owner,
+            collateralShare,
+            msg.sender
+        );
+
+        lockedCollateral[position.owner] -= collateralShare;
+        position.collateralAmount -= collateralShare;
+        position.notional -= closeNotional;
+
+        if (position.side == Side.LongYield) {
+            termMarket.longOpenInterest -= closeNotional;
+        } else {
+            termMarket.shortOpenInterest -= closeNotional;
+        }
+
+        if (position.notional == 0) {
+            position.settled = true;
+        }
+
+        emit PositionLiquidated(
+            positionId,
+            msg.sender,
+            closeNotional,
+            markRateBps,
+            signedPnl,
+            collectiblePenalty,
+            position.notional
+        );
     }
 
     function settlePosition(uint256 positionId) external {
@@ -201,16 +356,13 @@ contract YieldSwapMarket is Ownable {
             longWins = false;
         }
 
-        uint256 pnlMagnitude = (position.notional * rateDeltaBps) / 10_000;
+        uint256 pnlMagnitude = (position.notional * rateDeltaBps) / BPS;
         bool userWins = (position.side == Side.LongYield && longWins)
             || (position.side == Side.ShortYield && !longWins);
 
         int256 signedPnl;
         if (userWins && pnlMagnitude > 0) {
-            if (settlementLiquidity < pnlMagnitude) {
-                revert InsufficientSettlementLiquidity();
-            }
-            settlementLiquidity -= pnlMagnitude;
+            _allocatePositivePnl(pnlMagnitude);
             collateralBalance[position.owner] += pnlMagnitude;
             signedPnl = int256(pnlMagnitude);
         } else if (!userWins && pnlMagnitude > 0) {
@@ -220,6 +372,13 @@ contract YieldSwapMarket is Ownable {
             collateralBalance[position.owner] -= loss;
             settlementLiquidity += loss;
             signedPnl = -int256(loss);
+        }
+
+        TermMarket storage termMarket = termMarkets[position.termId];
+        if (position.side == Side.LongYield) {
+            termMarket.longOpenInterest -= position.notional;
+        } else {
+            termMarket.shortOpenInterest -= position.notional;
         }
 
         emit PositionSettled(positionId, position.owner, signedPnl, realizedRateBps);
@@ -257,6 +416,7 @@ contract YieldSwapMarket is Ownable {
             fixedRateBps: fixedRateBps,
             settled: false
         });
+        userTermPositionIds[msg.sender][termId].push(positionId);
 
         if (side == Side.LongYield) {
             termMarket.longOpenInterest += notional;
@@ -273,5 +433,83 @@ contract YieldSwapMarket is Ownable {
             notional,
             fixedRateBps
         );
+    }
+
+    function _getMarkedPnl(Position storage position, uint256 markRateBps) internal view returns (int256) {
+        return _getMarkedPnlForSlice(position, markRateBps, position.notional);
+    }
+
+    function _getMarkedPnlForSlice(
+        Position storage position,
+        uint256 markRateBps,
+        uint256 sliceNotional
+    ) internal view returns (int256) {
+        int256 rateDelta;
+        if (position.side == Side.LongYield) {
+            rateDelta = int256(position.fixedRateBps) - int256(markRateBps);
+        } else {
+            rateDelta = int256(markRateBps) - int256(position.fixedRateBps);
+        }
+
+        return (int256(sliceNotional) * rateDelta) / int256(BPS);
+    }
+
+    function _applyLiquidationPnl(address owner_, int256 signedPnl) internal {
+        if (signedPnl > 0) {
+            _allocatePositivePnl(uint256(signedPnl));
+            collateralBalance[owner_] += uint256(signedPnl);
+            return;
+        }
+
+        if (signedPnl >= 0) {
+            return;
+        }
+
+        uint256 loss = uint256(-signedPnl);
+        uint256 absorbedLoss = loss > collateralBalance[owner_] ? collateralBalance[owner_] : loss;
+
+        collateralBalance[owner_] -= absorbedLoss;
+        settlementLiquidity += absorbedLoss;
+
+        uint256 shortfall = loss - absorbedLoss;
+        if (shortfall == 0) {
+            return;
+        }
+
+        uint256 coveredByInsurance = shortfall > insuranceFundBalance
+            ? insuranceFundBalance
+            : shortfall;
+        insuranceFundBalance -= coveredByInsurance;
+        settlementLiquidity += coveredByInsurance;
+    }
+
+    function _collectLiquidationPenalty(
+        address owner_,
+        uint256 collateralShare,
+        address liquidator
+    ) internal returns (uint256 collectiblePenalty) {
+        uint256 penaltyAmount = (collateralShare * liquidationPenaltyBps) / BPS;
+        collectiblePenalty = penaltyAmount > collateralBalance[owner_]
+            ? collateralBalance[owner_]
+            : penaltyAmount;
+        collateralBalance[owner_] -= collectiblePenalty;
+
+        uint256 liquidatorReward = collectiblePenalty / 2;
+        uint256 insuranceTopUp = collectiblePenalty - liquidatorReward;
+        insuranceFundBalance += insuranceTopUp;
+        if (liquidatorReward > 0) {
+            liToken.safeTransfer(liquidator, liquidatorReward);
+        }
+    }
+
+    function _allocatePositivePnl(uint256 amount) internal {
+        uint256 settlementShare = amount > settlementLiquidity ? settlementLiquidity : amount;
+        settlementLiquidity -= settlementShare;
+
+        uint256 insuranceShare = amount - settlementShare;
+        if (insuranceShare > insuranceFundBalance) {
+            revert InsufficientSettlementLiquidity();
+        }
+        insuranceFundBalance -= insuranceShare;
     }
 }

@@ -175,6 +175,74 @@ flowchart LR
 - 剩余坏账进入 insurance bucket
 - 当 settlement liquidity 过低时，禁止继续开新仓
 
+### 清算规格
+
+建议在衍生品合约层增加这些关键状态：
+
+- `maintenanceMarginBps`：维持仓位所需的最低保证金率
+- `liquidationPenaltyBps`：触发清算时收取的罚金比例
+- `insuranceFundBalance`：用于兜底坏账和极端结算压力的保险金余额
+- `maxLiquidationPortionBps`：单次 partial liquidation 可处理的最大比例
+- `markRateBpsByTerm`：每个 term 当前用于盯市的 mark rate
+
+建议补充的合约接口：
+
+- `getAccountHealth(address user, bytes32 termId) -> (equity, marginRatioBps, isLiquidatable)`
+- `liquidatePosition(uint256 positionId, uint256 closeNotional)`
+- `updateMarkRate(bytes32 termId, uint256 markRateBps)` 或可信 oracle hook
+- `fundInsurance(uint256 amount)` 与带治理权限的 `sweepInsuranceSurplus(...)`
+
+建议的健康度计算方式：
+
+- `collateralValue = collateralBalance * etfPrice`
+- `unrealizedPnL = notional * (entryRate - markRate)` 适用于空头，多头符号相反
+- `equity = collateralValue + unrealizedPnL`
+- `marginRatioBps = equity * 10_000 / notionalValue`
+
+建议的清算执行流程：
+
+1. 读取该 term 当前的 mark rate。
+2. 计算账户健康度。
+3. 如果账户仍然健康，则回退。
+4. 选择 `closeNotional`，并受 `maxLiquidationPortionBps` 限制。
+5. 按 mark rate 对被关闭的那部分仓位实现 PnL。
+6. 从剩余抵押物中扣除 liquidation penalty。
+7. 罚金的一部分给 liquidator，剩余部分进入 insurance。
+8. 只有当剩余仓位的健康度重新回到 maintenance margin 之上时，才允许保留该仓位。
+9. 如果清算后 equity 仍为负数，则由 insurance 或 emergency controls 承接缺口。
+
+### 保险金与坏账处理
+
+协议侧最好明确区分两个资金桶：
+
+- Settlement liquidity：用于正常交易盈亏结算的协议资金池
+- Insurance fund：在用户抵押物不足时用于兜底坏账的保险池
+
+建议的损失吸收顺序：
+
+1. 先由用户抵押物承担亏损。
+2. 再由 liquidation penalty 补充 insurance 并奖励 liquidator。
+3. 剩余坏账由 insurance fund 承担。
+4. 如果 insurance 被耗尽，则暂停新开仓。
+5. 如果仍有缺口，再进入治理介入或社会化损失等紧急流程。
+
+### 盯市与监控
+
+Risk watcher 应持续发布或校验这些风险输入：
+
+- ETF 当前 spot price
+- 每个活跃 term 的 forward/mark rate
+- long/short open interest 失衡情况
+- settlement liquidity 利用率
+
+建议在前端暴露这些风险指标：
+
+- 用户账户健康度
+- 距离清算还有多远
+- term 利用率
+- insurance 覆盖率
+- 距离到期结算剩余时间
+
 ### 当前仓库与目标状态
 
 当前合约已经支持：

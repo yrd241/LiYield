@@ -175,6 +175,74 @@ Recommended production liquidation rules:
 - route residual bad debt into an insurance bucket
 - freeze new opens if settlement liquidity falls below a safe threshold
 
+### Liquidation Spec
+
+Recommended additions to the derivatives contracts:
+
+- `maintenanceMarginBps`: minimum margin ratio required to stay open
+- `liquidationPenaltyBps`: penalty charged when liquidation is triggered
+- `insuranceFundBalance`: buffer reserved for bad debt and payout stress
+- `maxLiquidationPortionBps`: per-call cap for partial liquidation size
+- `markRateBpsByTerm`: latest mark rate used for unrealized PnL checks
+
+Suggested contract entrypoints:
+
+- `getAccountHealth(address user, bytes32 termId) -> (equity, marginRatioBps, isLiquidatable)`
+- `liquidatePosition(uint256 positionId, uint256 closeNotional)`
+- `updateMarkRate(bytes32 termId, uint256 markRateBps)` or a trusted oracle hook
+- `fundInsurance(uint256 amount)` and `sweepInsuranceSurplus(...)` with governance controls
+
+Suggested health calculation:
+
+- `collateralValue = collateralBalance * etfPrice`
+- `unrealizedPnL = notional * (entryRate - markRate)` for shorts, inverse sign for longs
+- `equity = collateralValue + unrealizedPnL`
+- `marginRatioBps = equity * 10_000 / notionalValue`
+
+Suggested liquidation execution:
+
+1. Read the current mark rate for the term.
+2. Compute the account health.
+3. If healthy, revert.
+4. Choose `closeNotional`, capped by `maxLiquidationPortionBps`.
+5. Realize PnL on the closed slice using the mark rate.
+6. Deduct liquidation penalty from remaining collateral.
+7. Pay part of the penalty to the liquidator and send the rest to insurance.
+8. Keep the residual position open only if the account is back above maintenance margin.
+9. If equity is negative after liquidation, socialize the shortfall through insurance or emergency controls.
+
+### Insurance And Bad Debt
+
+The system should explicitly separate two protocol-side buckets:
+
+- Settlement liquidity: the pool used for normal trader PnL settlement
+- Insurance fund: the backstop used when trader collateral is insufficient
+
+Recommended waterfall:
+
+1. Trader collateral absorbs losses first.
+2. Liquidation penalty tops up insurance and rewards the liquidator.
+3. Insurance fund covers remaining bad debt.
+4. If insurance is depleted, pause new position opens.
+5. If losses still remain, trigger emergency actions such as socialized loss or governance intervention.
+
+### Marking And Monitoring
+
+The risk watcher should continuously publish or verify:
+
+- ETF spot price
+- current forward/mark rate for each active term
+- long/short open interest imbalance
+- settlement liquidity utilization
+
+Alerting thresholds worth exposing to the UI:
+
+- user account health
+- distance to liquidation
+- term utilization
+- insurance coverage ratio
+- time remaining to settlement
+
 ### Current Repo vs Target State
 
 Current contracts already do:

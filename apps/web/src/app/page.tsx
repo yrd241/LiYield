@@ -7,6 +7,8 @@ import { AlertTriangle, Sparkles } from "lucide-react";
 import { TopNav } from "../components/TopNav";
 import { Card, CardTitle, CardValue } from "../components/Card";
 import { ModeToggle } from "../components/ModeToggle";
+import { PriceChart } from "../components/PriceChart";
+import { VaultPanel } from "../components/VaultPanel";
 import { WeightBar } from "../components/WeightBar";
 import { fetchIndex, type IndexWeightMode } from "../lib/api";
 import { formatPct, formatUsd } from "../lib/format";
@@ -97,6 +99,8 @@ export default function Home() {
             </Card>
           </section>
 
+          <PriceChart etfId={etfId} />
+
           <section className="glass rounded-3xl p-6">
             <div className="flex items-center justify-between gap-4">
               <div>
@@ -157,20 +161,7 @@ export default function Home() {
           </section>
 
           <section className="grid gap-4 md:grid-cols-2">
-            <Card className="relative overflow-hidden">
-              <div className="absolute -right-10 -top-10 h-40 w-40 rounded-full bg-violet-500/30 blur-3xl" />
-              <div className="text-lg font-semibold text-white">Deposit Into LiYield</div>
-              <div className="mt-2 text-sm text-white/60">
-                User flow: deposit into the vault and mint shares. Keeper flow: read investable treasury, split by
-                strategy weights, then request LI.FI <span className="font-mono">/v1/quote</span> per Earn target.
-              </div>
-              <button
-                type="button"
-                className="mt-5 w-full rounded-2xl bg-gradient-to-r from-violet-500 via-fuchsia-500 to-sky-400 px-4 py-3 text-sm font-semibold text-white shadow-[0_14px_60px_rgba(124,58,237,0.25)] hover:opacity-95"
-              >
-                Vault Deposit Soon
-              </button>
-            </Card>
+            <VaultPanel />
             <Card className="relative overflow-hidden">
               <div className="absolute -left-10 -bottom-10 h-40 w-40 rounded-full bg-sky-500/25 blur-3xl" />
               <div className="text-lg font-semibold text-white">Trade Yield With liYIELD</div>
@@ -188,7 +179,7 @@ export default function Home() {
         </div>
       </main>
       <footer className="mx-auto max-w-6xl px-4 pb-10 pt-2 text-xs text-white/40">
-        Prototype UI — users deposit into the vault first; keeper allocation and on-chain execution are the next integration steps.
+        Prototype UI — local demo flow now supports vault deposit/redeem on Anvil, while keeper allocation and market execution remain staged for the next integration step.
       </footer>
     </div>
   );

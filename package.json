@@ -7,8 +7,11 @@
   ],
   "scripts": {
     "dev": "concurrently \"npm run server:dev\" \"npm run web:dev\"",
+    "demo": "bash scripts/demo.sh",
     "server:dev": "npm run dev -w @liyield/server",
     "server:build": "npm run build -w @liyield/server",
+    "server:test": "npm run test -w @liyield/server",
+    "backend:test": "npm run test -w @liyield/server && cd packages/contracts && forge test",
     "web:dev": "npm run dev -w web",
     "web:build": "npm run build -w web"
   },

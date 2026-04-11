@@ -5,60 +5,16 @@ import type {
   IndexSnapshot,
   IndexWeightMode,
   LifiToken,
-  StrategySummary,
   WeightedVault,
 } from "../types.js";
 import { getEtfConfig, getStrategyConfig, resolveCandidateTargets } from "./etfRegistry.js";
 import { fetchLifiToken } from "./lifi.js";
-
-function rankTargetsByApy7d(targets: EarnTargetConfig[]): EarnTargetConfig[] {
-  return [...targets].sort((a, b) => b.recentApy7d - a.recentApy7d);
-}
-
-function selectTargets(targets: EarnTargetConfig[], mode: IndexWeightMode, topN: number): EarnTargetConfig[] {
-  const ranked = rankTargetsByApy7d(targets);
-  return mode === "equal" ? ranked : ranked.slice(0, topN);
-}
-
-function computeWeights(count: number): number[] {
-  if (count === 0) return [];
-  const base = Math.floor(10_000 / count);
-  const remainder = 10_000 - base * count;
-  return Array.from({ length: count }, (_, index) => base + (index < remainder ? 1 : 0));
-}
-
-function nextRebalanceAt(now: Date): string {
-  const next = new Date(now);
-  next.setUTCDate(next.getUTCDate() + 7);
-  return next.toISOString();
-}
+import { buildStrategySummary, computeEqualWeights, rankTargetsByApy7d, selectTargets } from "./strategyEngine.js";
 
 function toUsd(value?: string): number | null {
   if (!value) return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
-}
-
-function buildStrategySummary(
-  etf: EtfConfig,
-  candidateTargets: EarnTargetConfig[],
-  selectedTargets: EarnTargetConfig[],
-  now: Date
-): StrategySummary {
-  const strategy = getStrategyConfig(etf.strategyId);
-  return {
-    id: strategy.id,
-    name: strategy.name,
-    description: strategy.description,
-    rebalanceCadence: strategy.rebalanceCadence,
-    lookbackDays: strategy.lookbackDays,
-    selectionMetric: strategy.selectionMetric,
-    selectionTopN: strategy.selectionTopN,
-    weighting: strategy.weighting,
-    candidateCount: candidateTargets.length,
-    selectedCount: selectedTargets.length,
-    nextRebalanceAt: nextRebalanceAt(now),
-  };
 }
 
 function buildVaults(
@@ -69,7 +25,7 @@ function buildVaults(
 ): WeightedVault[] {
   const selectedIds = new Set(selectedTargets.map((target) => target.id));
   const ranking = new Map(rankTargetsByApy7d(candidateTargets).map((target, index) => [target.id, index + 1]));
-  const weights = computeWeights(selectedTargets.length);
+  const weights = computeEqualWeights(selectedTargets.length);
 
   return selectedTargets.map((target, index) => {
     const token = tokenMeta.get(target.id) ?? null;
@@ -103,7 +59,7 @@ function buildCandidateVaultCatalog(
 ): WeightedVault[] {
   const selectedIds = new Set(selectedTargets.map((target) => target.id));
   const ranking = new Map(rankTargetsByApy7d(candidateTargets).map((target, index) => [target.id, index + 1]));
-  const weights = computeWeights(selectedTargets.length);
+  const weights = computeEqualWeights(selectedTargets.length);
   const selectedWeights = new Map(selectedTargets.map((target, index) => [target.id, weights[index]]));
 
   return candidateTargets
@@ -159,7 +115,7 @@ export async function buildIndexSnapshot(
       name: etf.name,
       description: etf.description,
     },
-    strategy: buildStrategySummary(etf, candidateTargets, selectedTargets, now),
+    strategy: buildStrategySummary(etf, strategy, candidateTargets, selectedTargets, now),
     totalTvlUsd: etf.navUsd,
     totalShares: etf.totalShares,
     priceUsd: etf.totalShares > 0 ? etf.navUsd / etf.totalShares : 0,

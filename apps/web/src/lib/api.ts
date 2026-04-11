@@ -51,6 +51,14 @@ export type IndexSnapshot = {
   vaults: WeightedVault[];
 };
 
+export type EtfPricePoint = {
+  etfId: string;
+  timestamp: string;
+  priceUsd: number;
+  navUsd: number;
+  totalShares: number;
+};
+
 export async function fetchIndex(mode: IndexWeightMode, etfId = "liyield-core"): Promise<IndexSnapshot> {
   const url = new URL("/api/index", env.apiBase);
   url.searchParams.set("mode", mode);
@@ -58,4 +66,13 @@ export async function fetchIndex(mode: IndexWeightMode, etfId = "liyield-core"):
   const res = await fetch(url.toString(), { cache: "no-store" });
   if (!res.ok) throw new Error(`API ${res.status}`);
   return (await res.json()) as IndexSnapshot;
+}
+
+export async function fetchPriceHistory(etfId = "liyield-core", limit = 48): Promise<EtfPricePoint[]> {
+  const url = new URL(`/api/etfs/${etfId}/price/history`, env.apiBase);
+  url.searchParams.set("limit", String(limit));
+  const res = await fetch(url.toString(), { cache: "no-store" });
+  if (!res.ok) throw new Error(`API ${res.status}`);
+  const json = (await res.json()) as { etfId: string; history: EtfPricePoint[] };
+  return json.history;
 }
