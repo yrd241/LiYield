@@ -2,6 +2,7 @@
 
 import { clsx } from "clsx";
 import type { IndexWeightMode } from "../lib/api";
+import { useLocale } from "../lib/i18n/LocaleProvider";
 
 function ModeButton({
   active,
@@ -35,16 +36,17 @@ export function ModeToggle({
   value: IndexWeightMode;
   onChange: (v: IndexWeightMode) => void;
 }) {
+  const { t } = useLocale();
   return (
     <div className="flex items-center gap-2 rounded-full bg-white/5 p-1 ring-1 ring-white/10">
       <ModeButton
         active={value === "strategy"}
-        label="Strategy weighted"
+        label={t("mode_strategy")}
         onClick={() => onChange("strategy")}
       />
       <ModeButton
         active={value === "equal"}
-        label="Equal weight"
+        label={t("mode_equal")}
         onClick={() => onChange("equal")}
       />
     </div>

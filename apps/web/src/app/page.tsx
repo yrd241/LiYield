@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Sparkles } from "lucide-react";
 
 import { TopNav } from "../components/TopNav";
+import { useLocale } from "../lib/i18n/LocaleProvider";
 import { Card, CardTitle, CardValue } from "../components/Card";
 import { ModeToggle } from "../components/ModeToggle";
 import { PriceChart } from "../components/PriceChart";
@@ -14,6 +15,7 @@ import { fetchIndex, type IndexWeightMode } from "../lib/api";
 import { formatPct, formatUsd } from "../lib/format";
 
 export default function Home() {
+  const { t } = useLocale();
   const [mode, setMode] = useState<IndexWeightMode>("strategy");
   const etfId = "liyield-core";
   const q = useQuery({
@@ -41,21 +43,17 @@ export default function Home() {
         <div className="flex flex-col gap-8">
           <section className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
             <div className="max-w-2xl">
-              <div className="inline-flex items-center gap-2 rounded-full bg-white/5 px-3 py-1 text-xs text-white/70 ring-1 ring-white/10">
-                <Sparkles className="h-4 w-4" />
-                Powered by LI.FI Composer + Earn-target strategy
-              </div>
-              <h1 className="mt-4 text-3xl font-semibold tracking-tight text-white md:text-4xl">
-                {q.data?.etf.name ?? "LiYield Index Dashboard"}
+              <h1 className="text-3xl font-semibold tracking-tight text-white md:text-4xl">
+                {q.data?.etf.name ?? t("home_fallbackTitle")}
               </h1>
-              <p className="mt-2 text-white/60">
-                Users subscribe by depositing into the LiYield vault, then a backend keeper routes treasury capital into
-                supported Earn targets via LI.FI Composer.
-              </p>
+              <p className="mt-2 text-white/60">{t("home_hero")}</p>
               <p className="mt-2 text-xs text-white/45">
-                Strategy: {q.data?.strategy.name ?? "Weekly Top 3 APY"}.
-                {" "}Rebalances {q.data?.strategy.rebalanceCadence ?? "weekly"} using the top{" "}
-                {q.data?.strategy.selectionTopN ?? 3} pools by trailing {q.data?.strategy.lookbackDays ?? 7}-day yield.
+                {t("home_strategyLine", {
+                  name: q.data?.strategy.name ?? "Weekly Top 3 APY",
+                  cadence: q.data?.strategy.rebalanceCadence ?? "weekly",
+                  topN: q.data?.strategy.selectionTopN ?? 3,
+                  lookback: q.data?.strategy.lookbackDays ?? 7,
+                })}
               </p>
             </div>
             <ModeToggle value={mode} onChange={setMode} />
@@ -65,37 +63,39 @@ export default function Home() {
             <Card className="flex items-start gap-3">
               <AlertTriangle className="mt-0.5 h-5 w-5 text-amber-300" />
               <div>
-                <div className="font-medium text-white">API unreachable</div>
-                <div className="mt-1 text-sm text-white/60">
-                  Ensure the server is running at <span className="font-mono">localhost:8787</span>. You can change it
-                  via <span className="font-mono">NEXT_PUBLIC_API_BASE</span>.
-                </div>
+                <div className="font-medium text-white">{t("home_apiErrorTitle")}</div>
+                <div className="mt-1 text-sm text-white/60">{t("home_apiErrorBody")}</div>
               </div>
             </Card>
           ) : null}
 
           <section className="grid gap-4 md:grid-cols-4">
             <Card>
-              <CardTitle>Total Index NAV (synthetic)</CardTitle>
+              <CardTitle>{t("home_navTitle")}</CardTitle>
               <CardValue>{metrics ? formatUsd(metrics.total) : "—"}</CardValue>
-              <div className="mt-3 text-xs text-white/50">Updated: {q.data?.computedAt ?? "—"}</div>
-            </Card>
-            <Card>
-              <CardTitle>ETF Price</CardTitle>
-              <CardValue>{metrics ? formatUsd(metrics.priceUsd) : "—"}</CardValue>
               <div className="mt-3 text-xs text-white/50">
-                Shares: {q.data?.totalShares?.toLocaleString("en-US") ?? "—"}
+                {t("home_updated")} {q.data?.computedAt ?? "—"}
               </div>
             </Card>
             <Card>
-              <CardTitle>Strategy APY (by weights)</CardTitle>
-              <CardValue>{metrics ? formatPct(metrics.weightedApy) : "—"}</CardValue>
-              <div className="mt-3 text-xs text-white/50">Weights: {mode === "strategy" ? "Strategy" : "Equal"}</div>
+              <CardTitle>{t("home_priceTitle")}</CardTitle>
+              <CardValue>{metrics ? formatUsd(metrics.priceUsd) : "—"}</CardValue>
+              <div className="mt-3 text-xs text-white/50">
+                {t("home_shares")} {q.data?.totalShares?.toLocaleString("en-US") ?? "—"}
+              </div>
             </Card>
             <Card>
-              <CardTitle>Chains covered</CardTitle>
+              <CardTitle>{t("home_apyTitle")}</CardTitle>
+              <CardValue>{metrics ? formatPct(metrics.weightedApy) : "—"}</CardValue>
+              <div className="mt-3 text-xs text-white/50">
+                {t("home_weights")}{" "}
+                {mode === "strategy" ? t("home_weights_strategy") : t("home_weights_equal")}
+              </div>
+            </Card>
+            <Card>
+              <CardTitle>{t("home_chainsTitle")}</CardTitle>
               <CardValue>{metrics ? metrics.uniqueChains : "—"}</CardValue>
-              <div className="mt-3 text-xs text-white/50">Targets come from the Earn strategy catalog</div>
+              <div className="mt-3 text-xs text-white/50">{t("home_chainsHint")}</div>
             </Card>
           </section>
 
@@ -104,10 +104,8 @@ export default function Home() {
           <section className="glass rounded-3xl p-6">
             <div className="flex items-center justify-between gap-4">
               <div>
-                <div className="text-lg font-semibold text-white">Constituents</div>
-                <div className="mt-1 text-sm text-white/60">
-                  This is the current basket returned by your chain-off server.
-                </div>
+                <div className="text-lg font-semibold text-white">{t("home_constituents")}</div>
+                <div className="mt-1 text-sm text-white/60">{t("home_constituentsSub")}</div>
               </div>
               <a
                 className="rounded-full bg-white/10 px-4 py-2 text-sm text-white/80 ring-1 ring-white/10 hover:bg-white/15"
@@ -115,17 +113,17 @@ export default function Home() {
                 target="_blank"
                 rel="noreferrer"
               >
-                View API JSON
+                {t("home_viewJson")}
               </a>
             </div>
 
             <div className="mt-6 overflow-hidden rounded-2xl border border-white/10">
               <div className="grid grid-cols-12 bg-white/5 px-4 py-3 text-xs font-medium text-white/60">
-                <div className="col-span-3">Target</div>
-                <div className="col-span-2">Chain</div>
-                <div className="col-span-2 text-right">Allocation</div>
-                <div className="col-span-3 text-right">APY</div>
-                <div className="col-span-2 text-right">Weight</div>
+                <div className="col-span-3">{t("home_col_target")}</div>
+                <div className="col-span-2">{t("home_col_chain")}</div>
+                <div className="col-span-2 text-right">{t("home_col_allocation")}</div>
+                <div className="col-span-3 text-right">{t("home_col_apy")}</div>
+                <div className="col-span-2 text-right">{t("home_col_weight")}</div>
               </div>
               <div className="divide-y divide-white/10">
                 {(q.data?.vaults ?? []).map((v) => (
@@ -144,7 +142,9 @@ export default function Home() {
                     </div>
                     <div className="col-span-3 text-right text-sm tabular-nums text-white/80">
                       <span>{formatPct(v.apy)}</span>
-                      <div className="text-[11px] text-white/40">7d rank #{v.rank7d}</div>
+                      <div className="text-[11px] text-white/40">
+                        {t("home_rank7d", { rank: v.rank7d })}
+                      </div>
                     </div>
                     <div className="col-span-2 flex justify-end">
                       <WeightBar bps={v.weightBps} />
@@ -152,9 +152,7 @@ export default function Home() {
                   </div>
                 ))}
                 {!q.isLoading && (q.data?.vaults?.length ?? 0) === 0 ? (
-                  <div className="px-4 py-8 text-sm text-white/60">
-                    No Earn targets are configured. Tune <span className="font-mono">packages/server/src/config.ts</span>.
-                  </div>
+                  <div className="px-4 py-8 text-sm text-white/60">{t("home_noTargets")}</div>
                 ) : null}
               </div>
             </div>
@@ -164,22 +162,26 @@ export default function Home() {
             <VaultPanel />
             <Card className="relative overflow-hidden">
               <div className="absolute -left-10 -bottom-10 h-40 w-40 rounded-full bg-sky-500/25 blur-3xl" />
-              <div className="text-lg font-semibold text-white">Trade Yield With liYIELD</div>
-              <div className="mt-2 text-sm text-white/60">
-                Post your ETF shares as collateral and take a long or short view on future realized strategy yield.
-              </div>
+              <div className="text-lg font-semibold text-white">{t("home_tradeTitle")}</div>
+              <div className="mt-2 text-sm text-white/60">{t("home_tradeBody")}</div>
               <a
                 href="/yield-swap"
                 className="mt-5 inline-flex w-full items-center justify-center rounded-2xl bg-white/10 px-4 py-3 text-sm font-semibold text-white ring-1 ring-white/10 hover:bg-white/15"
               >
-                Open Yield Swap
+                {t("home_openSwap")}
               </a>
             </Card>
           </section>
         </div>
       </main>
-      <footer className="mx-auto max-w-6xl px-4 pb-10 pt-2 text-xs text-white/40">
-        Prototype UI — local demo flow now supports vault deposit/redeem on Anvil, while keeper allocation and market execution remain staged for the next integration step.
+      <footer className="mx-auto max-w-6xl px-4 pb-10 pt-8">
+        <div className="flex flex-col items-center gap-4 border-t border-white/10 pt-8">
+          <div className="inline-flex items-center gap-2 rounded-full bg-white/5 px-3 py-1 text-xs text-white/70 ring-1 ring-white/10">
+            <Sparkles className="h-4 w-4" />
+            {t("home_badge")}
+          </div>
+          <p className="text-center text-xs text-white/40">{t("home_footer")}</p>
+        </div>
       </footer>
     </div>
   );

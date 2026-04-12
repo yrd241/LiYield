@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { WagmiProvider, fallback, http } from "wagmi";
 import { mainnet, arbitrum, base, optimism, polygon, avalanche, bsc, linea, zkSync, polygonZkEvm, scroll, gnosis, foundry } from "wagmi/chains";
 
-import { SolanaWalletProvider } from "./solana-wallet-provider";
+import { LocaleProvider } from "../lib/i18n/LocaleProvider";
 
 // Support both Anvil default (31337) and MetaMask localhost default (1337)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -72,7 +72,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
             borderRadius: "medium",
           })}
         >
-          <SolanaWalletProvider>{children}</SolanaWalletProvider>
+          <LocaleProvider>{children}</LocaleProvider>
         </RainbowKitProvider>
       </QueryClientProvider>
     </WagmiProvider>
