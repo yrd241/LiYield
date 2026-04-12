@@ -1,7 +1,0 @@
-{
-  "transactions": [
-    {
-      "rpc": "wss://base.drpc.org"
-    }
-  ]
-}

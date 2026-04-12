@@ -6,3 +6,9 @@ dist/
 .DS_Store
 packages/server/data/
 .cursor/
+
+# Foundry (packages/contracts) — broadcast/cache/build output; ephemeral test deploy dirs
+packages/contracts/cache/
+packages/contracts/broadcast/
+packages/contracts/out/
+packages/contracts/deployments/liyield-test-*/
