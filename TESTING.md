@@ -161,6 +161,13 @@ npm run typecheck -w @liyield/server
 | C-SC-003 | `test_scenarioPositionCannotSettleBeforeSettlementIndexPublishes` | 用户开仓后，SettlementIndex 尚未发布 realized yield，提前 settle 必须失败 | Market、SettlementIndex |
 | C-SC-004 | `test_scenarioLiquidationCannotCloseMoreThanConfiguredMaxPortion` | 仓位已可清算，但 liquidator 试图一次性关闭超过最大比例，必须失败 | Market 风控 |
 | C-SC-005 | `test_scenarioAdverseMarkRateLiquidatesBeforeSettlementThenRemainingPositionSettles` | 用户开 long 后 mark rate 不利变化，仓位被部分清算，剩余仓位之后到期结算 | Market 清算、SettlementIndex |
+| C-SC-006 | `test_scenarioLpProvidesLiquidityTraderPaysFeesAndLpWithdrawsProfit` | LP 存入 `liYIELD` 提供流动性，交易员开仓并支付开/平仓 fee，LP 在 open interest 归零后提取更多 assets | LP 池、Market fee、开平仓流程 |
+| C-SC-007 | `test_scenarioCollateralOpenReduceCloseAndWithdrawAll` | 用户抵押后开 long，oracle 更新 mark rate 后先减仓再平仓，最后提走全部可用 collateral | 抵押、开仓、减仓、平仓、提取 collateral |
+| C-SC-008 | `test_scenarioMaturedTermSettlesAfterOraclePublishesRealizedRate` | 带 maturity 的 term 到期后，SettlementIndex 发布 realized rate，用户结算并提走 collateral | Term maturity、SettlementIndex、到期结算 |
+| C-SC-009 | `test_scenarioOracleUpdatesMoveHealthAndStaleOracleBlocksRiskActions` | oracle 更新 mark rate / collateral price 后账户进入可清算状态；oracle 过期时健康度、平仓、清算全部被阻止；刷新后恢复 | Oracle 更新、健康度、OracleDataStale、清算前置条件 |
+| C-SC-010 | `test_scenarioMultipleLpsShareTraderLossProRata` | 两个 LP 按不同比例提供流动性，交易员亏损后 LP 池增厚，两个 LP 按 share 比例提取收益 | 多 LP、LP 份额、亏损回流 LP |
+| C-SC-011 | `test_scenarioQuoteCurveMovesWithLongShortSkewAcrossTraders` | 第一位交易员开 long 后，fresh long / short 报价随 skew 改变；第二位交易员开对手 short 后，报价回到初始水平 | 多交易员、long-short skew、AMM 报价曲线 |
+| C-SC-012 | `test_scenarioLargeTraderProfitConsumesLpThenSettlementThenInsurance` | 大额盈利仓位到期后，正 PnL 依次消耗 LP pool、settlement liquidity 和 insurance fund，验证三层偿付顺序 | 大仓位结算、LP 池、协议准备金、保险金 |
 
 ## Keeper 测试
 

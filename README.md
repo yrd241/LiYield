@@ -107,7 +107,7 @@ This is the standalone flow for the current contract design:
 - Traders post `liYIELD` as collateral, open fixed-vs-floating yield positions, and later reduce, close, liquidate, or settle them in `YieldSwapMarket.sol`.
 - LPs also post `liYIELD`, but into the public liquidity pool, receiving implicit LP share accounting through `liquidityShares`.
 - Treasury still provides protocol reserve and insurance so the market can start with protocol-side backing before public LP depth is large enough.
-- `Mark Rate Oracle` updates current term mark rates for account health and early close logic.
+- `Mark Rate Oracle` updates mark rates for both the active and upcoming managed terms, supporting account health and early close logic.
 - `Settlement Oracle` publishes the final realized yield into `SettlementIndex.sol`, and `YieldSwapMarket.sol` consumes it for maturity settlement.
 - Positive trader PnL is paid from LP liquidity first, then protocol settlement reserve, then insurance. Trader losses and trading fees flow back into LP liquidity first, or protocol reserve when no LP capital exists.
 
@@ -421,6 +421,29 @@ Interaction split:
 5. If the user wants yield exposure rather than just ETF exposure, they post `liYIELD` into `YieldSwapMarket`.
 6. `YieldSwapMarket` quotes a fixed rate from the term curve, records the position, and later settles it using realized yield from `SettlementIndex`.
 
+### Derivative APY Curve And Settlement Basis
+
+The Yield Swap underlying should not be a point-in-time pool APY. It should be the realized portfolio yield of `LiYield ETF` over a specific term.
+
+- The UI can still render this as a `term APY curve`
+- The settlement layer should rely on the underlying `term valuation / NAV curve`
+- At maturity, the system first computes the term return and then annualizes it into `realizedRateBps`
+- `markRateBps / fixedRateBps / realizedRateBps` are now aligned to the same "annualized term yield" convention
+
+The server now persists this term-level layer:
+
+- `oracle_term_valuation_snapshots`
+  stores `reportId / computedAt / totalValue` for each oracle valuation captured during a given `termId`
+- `oracle_term_settlement_basis`
+  stores the currently bound `startReportId / endReportId / latestReportId / settlementReportId` for a term
+
+This allows the system to:
+
+- replay a term-specific valuation curve instead of only reading global valuation reports
+- derive settlement automatically from tracked term anchors, without always manually passing `startReportId / endReportId`
+- expose an indicative derivatives-side annualized term-yield curve through `GET /api/oracle/term-apy-curve`
+- automatically freeze `endReportId` and settle matured terms in the background scheduler
+
 ## Monorepo
 
 - **Contracts**: `packages/contracts` (Foundry)
@@ -455,6 +478,12 @@ Default background services started by the server:
 - oracle valuation scheduler
 - market oracle scheduler
 - term lifecycle scheduler
+
+Weekly term cadence:
+
+- the default `7D` trading term is aligned to a fixed weekly window
+- each term starts on Monday `08:00 UTC` and matures on the next Monday `08:00 UTC`
+- the scheduler creates the `upcoming term` during the configured rollover lead window before maturity
 
 Manual startup is still available if you want to run each piece separately:
 
@@ -519,16 +548,28 @@ cd packages/server && npm install && npm run dev
 - `POST /api/keeper/reconcile-runs` — poll LI.FI route status and finalize exit-side vault divestment accounting
 - `POST /api/oracle/valuation-report` — aggregate position values into target NAV reports, optionally publishing through a vault publisher
 - `POST /api/oracle/auto-valuation` — read LI.FI Earn portfolio positions for the configured oracle owner, map them onto vault managed positions, and optionally publish on-chain
-- `POST /api/oracle/market-state` — compute the active term `markRateBps` and ETF collateral USD price, and optionally publish both to `YieldSwapMarket`
+- `POST /api/oracle/market-state` — by default compute `markRateBps` for both the active and upcoming managed terms plus the ETF collateral USD price; when `termId` is provided it only processes that single term
+- `GET /api/oracle/market-states?termId=TERM-7D-001&limit=200` — query annualized term-yield / mark-rate history for the derivatives side
+- `GET /api/oracle/term-apy-curve?termId=TERM-7D-001&limit=200` — return the annualized term-yield curve with `points`, `latestPoint`, and a `summary`; legacy `indicativeApy / realizedApy` fields remain, and the clearer alias `annualizedRate` is now included
+- `GET /api/oracle/term-status?termId=TERM-7D-001` — return the term lifecycle status, latest market point, and current settlement-tracking state for term dashboards/details
 - `POST /api/oracle/settlement-report` — compute realized yield from start/end NAV and net flows, optionally publishing to `SettlementIndex`
-- `POST /api/oracle/settlement-from-valuations` — derive settlement directly from two stored valuation reports and optionally publish on-chain
+- `POST /api/oracle/settlement-from-valuations` — derive settlement from explicit valuation reports or from the tracked term settlement basis, and optionally publish on-chain
+- `POST /api/oracle/auto-settlement` — scan matured unsettled terms, freeze `endReportId`, and generate settlement automatically
 - `GET /api/oracle/valuation-reports` — list saved valuation reports
 - `GET /api/oracle/settlement-reports` — list saved settlement reports, filterable by `termId`
+- `GET /api/oracle/term-valuations?termId=TERM-7D-001&limit=200` — list the valuation curve captured for a term
+- `GET /api/oracle/term-basis?termId=TERM-7D-001` — inspect the currently bound settlement anchors for a term
 - `POST /api/admin/refresh` — manually save a snapshot and append a new ETF price point
 - `POST /api/admin/earn-snapshot` — manually collect and persist one LI.FI Earn data snapshot
 - `GET /api/keeper/rebalance` — diff vs last saved snapshot
 
 Tune ETFs, strategies, and targets in `packages/server/src/config.ts` (`defaultEtfs`, `defaultStrategies`, `defaultEarnTargets`). Optional environment variables: `PRIVATE_KEY` as the simplest local default signer for keeper/oracle/term-manager flows, `LIFI_API_KEY` for partner-authenticated LI.FI and LI.FI Earn calls, `LIFI_EARN_API_BASE_URL` for the Earn Data API base URL (default `https://earn.li.fi/v1`), `LIYIELD_ADMIN_TOKEN` (Bearer) to lock admin/keeper routes in production, `LIYIELD_AUTO_REFRESH_ENABLED` / `LIYIELD_EARN_SNAPSHOT_ENABLED` / `LIYIELD_KEEPER_SCHEDULER_ENABLED` / `LIYIELD_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_MARKET_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_TERM_SCHEDULER_ENABLED` to disable background jobs when explicitly set to `false`, `LIYIELD_ORACLE_AUTO_PUBLISH_ENABLED` / `LIYIELD_MARKET_ORACLE_AUTO_PUBLISH_ENABLED` / `LIYIELD_TERM_AUTO_CONFIGURE_ONCHAIN_ENABLED` to disable on-chain automation when explicitly set to `false`, `LIYIELD_KEEPER_PRIVATE_KEY` / `LIYIELD_ORACLE_PRIVATE_KEY` / `LIYIELD_TERM_MANAGER_PRIVATE_KEY` for dedicated signer overrides, `LIYIELD_KEEPER_DEPLOYMENT_FILE` / `LIYIELD_KEEPER_EXECUTOR_ADDRESS` / `LIYIELD_ORACLE_PORTFOLIO_OWNER` / `LIYIELD_ORACLE_PUBLISH_MODE` for operator configuration, the various `*_INTERVAL_MS` / `*_INITIAL_DELAY_MS` scheduler tuning flags for cadence control, and `LIYIELD_RPC_URL` or `LIYIELD_RPC_URL_<chainId>` for chain RPC access.
+
+Recommended split of responsibility across the derivatives-side read APIs:
+
+- `market-states`: raw time-series points for debugging hourly mark-rate / collateral-price updates
+- `term-apy-curve`: chart-oriented API for the full APY curve plus aggregated summary
+- `term-status`: term-oriented API for lifecycle state (`active`, `matured`, `settled`) and settlement tracking (`untracked`, `tracking`, `ready_to_settle`, `settled`)
 
 Current default strategy:
 
@@ -551,7 +592,7 @@ Current price recording behavior:
 - `POST /api/admin/refresh` remains available for manual refreshes.
 - The keeper can also run as a real on-chain scheduler, source vault idle assets, submit LI.FI `transactionRequest`s, and reconcile completed exit routes back into vault accounting.
 - A separate oracle scheduler can consume LI.FI Earn portfolio positions, build valuation reports, and optionally publish position / target values on-chain.
-- A separate market oracle scheduler can compute the active term mark rate from weighted selected-vault APY, compute ETF collateral USD price from the current index snapshot, and publish both on-chain every hour.
+- A separate market oracle scheduler can compute mark rates for both the active and upcoming managed terms from weighted selected-vault APY, compute ETF collateral USD price from the current index snapshot, and publish them on-chain every hour.
 
 Server responsibilities:
 

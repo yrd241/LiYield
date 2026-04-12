@@ -44,17 +44,24 @@ export type SettlementRateInput = {
   endValue: string;
   netFlows?: string;
   clampNegativeToZero?: boolean;
+  termStartsAt?: string;
+  termMaturityAt?: string;
 };
 
 export type SettlementReport = {
   termId: string;
   realizedRateBps: number;
+  termRateBps: number;
+  annualizationDurationDays: number | null;
   startValue: string;
   endValue: string;
   netFlows: string;
 };
 
 export type SettlementPublisher = (report: SettlementReport) => Promise<{ txHash?: string }>;
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const MS_PER_YEAR = 365 * MS_PER_DAY;
 
 function hashJson(value: unknown): string {
   return `0x${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
@@ -202,10 +209,56 @@ export function computeRealizedRateBps(input: SettlementRateInput): number {
   return value;
 }
 
+function resolveAnnualizationDurationMs(input: SettlementRateInput): number | null {
+  if (!input.termStartsAt || !input.termMaturityAt) {
+    return null;
+  }
+  const startMs = new Date(input.termStartsAt).getTime();
+  const endMs = new Date(input.termMaturityAt).getTime();
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    return null;
+  }
+  return endMs - startMs;
+}
+
+export function annualizeRateBps(rateBps: number, durationMs: number): number {
+  if (!Number.isFinite(rateBps)) {
+    throw new Error(`rateBps must be finite: ${rateBps}`);
+  }
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    throw new Error(`durationMs must be positive: ${durationMs}`);
+  }
+
+  const annualized = (BigInt(rateBps) * BigInt(MS_PER_YEAR)) / BigInt(Math.trunc(durationMs));
+  const value = Number(annualized);
+  if (!Number.isSafeInteger(value)) {
+    throw new Error("annualizedRateBps exceeds safe integer range");
+  }
+  return value;
+}
+
+export function annualizedRateBpsFromApyPercent(apyPercent: number, durationMs: number): number {
+  if (!Number.isFinite(apyPercent)) {
+    throw new Error(`apyPercent must be finite: ${apyPercent}`);
+  }
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    throw new Error(`durationMs must be positive: ${durationMs}`);
+  }
+
+  const termYears = durationMs / MS_PER_YEAR;
+  const termReturn = Math.pow(1 + apyPercent / 100, termYears) - 1;
+  const annualizedApr = termReturn / termYears;
+  return Math.max(0, Math.round(annualizedApr * 10_000));
+}
+
 export function buildSettlementReport(termId: string, input: SettlementRateInput): SettlementReport {
+  const termRateBps = computeRealizedRateBps(input);
+  const annualizationDurationMs = resolveAnnualizationDurationMs(input);
   return {
     termId,
-    realizedRateBps: computeRealizedRateBps(input),
+    realizedRateBps: annualizationDurationMs === null ? termRateBps : annualizeRateBps(termRateBps, annualizationDurationMs),
+    termRateBps,
+    annualizationDurationDays: annualizationDurationMs === null ? null : annualizationDurationMs / MS_PER_DAY,
     startValue: input.startValue,
     endValue: input.endValue,
     netFlows: input.netFlows ?? "0",

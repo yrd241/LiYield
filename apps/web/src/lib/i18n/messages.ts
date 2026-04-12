@@ -20,6 +20,7 @@ export const messages: Record<Locale, MessageDict> = {
   en: {
     nav_dashboard: "Dashboard",
     nav_yieldSwap: "Yield Swap",
+    nav_lpPool: "LP Pool",
     nav_api: "API:",
     lang_menu: "Language",
 
@@ -118,6 +119,7 @@ export const messages: Record<Locale, MessageDict> = {
   "zh-CN": {
     nav_dashboard: "仪表盘",
     nav_yieldSwap: "收益互换",
+    nav_lpPool: "LP 池",
     nav_api: "接口：",
     lang_menu: "语言",
 

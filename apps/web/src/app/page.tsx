@@ -10,6 +10,7 @@ import { Card, CardTitle, CardValue } from "../components/Card";
 import { ModeToggle } from "../components/ModeToggle";
 import { PriceChart } from "../components/PriceChart";
 import { VaultPanel } from "../components/VaultPanel";
+import { WalletStatusPanel } from "../components/WalletStatusPanel";
 import { WeightBar } from "../components/WeightBar";
 import { fetchIndex, type IndexWeightMode } from "../lib/api";
 import { formatPct, formatUsd } from "../lib/format";
@@ -58,6 +59,8 @@ export default function Home() {
             </div>
             <ModeToggle value={mode} onChange={setMode} />
           </section>
+
+          <WalletStatusPanel />
 
           {q.isError ? (
             <Card className="flex items-start gap-3">

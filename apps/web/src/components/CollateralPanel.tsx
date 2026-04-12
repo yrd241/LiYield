@@ -105,7 +105,7 @@ export function CollateralPanel() {
 
   return (
     <div className="glass rounded-2xl p-5">
-      <div className="text-lg font-semibold text-white">Collateral</div>
+      <div className="text-lg font-semibold text-white">Margin</div>
       <div className="mt-2 text-sm text-white/60">
         Move <span className="font-mono">liYIELD</span> into the Yield Swap market. Open positions will lock part of this
         balance as margin.
@@ -114,9 +114,9 @@ export function CollateralPanel() {
       <div className="mt-5 grid gap-3 md:grid-cols-4">
         {[
           ["Wallet liYIELD", pretty(walletShares)],
-          ["Deposited", pretty(deposited)],
+          ["Deposited Margin", pretty(deposited)],
           ["Locked", pretty(locked)],
-          ["Available", pretty(available)],
+          ["Available Margin", pretty(available)],
         ].map(([label, value]) => (
           <div key={label} className="rounded-2xl border border-white/10 bg-white/5 p-4">
             <div className="text-xs text-white/50">{label}</div>
@@ -127,7 +127,7 @@ export function CollateralPanel() {
 
       <div className="mt-5 grid gap-4 md:grid-cols-2">
         <div className="rounded-2xl border border-white/10 p-4">
-          <div className="text-sm font-medium text-white">Deposit collateral</div>
+          <div className="text-sm font-medium text-white">Add margin</div>
           <input
             value={depositInput}
             onChange={(e) => setDepositInput(e.target.value)}
@@ -148,13 +148,13 @@ export function CollateralPanel() {
               onClick={depositCollateral}
               className="rounded-xl bg-gradient-to-r from-violet-500 via-fuchsia-500 to-sky-400 px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
             >
-              Deposit collateral
+              Add margin
             </button>
           </div>
         </div>
 
         <div className="rounded-2xl border border-white/10 p-4">
-          <div className="text-sm font-medium text-white">Withdraw collateral</div>
+          <div className="text-sm font-medium text-white">Withdraw margin</div>
           <input
             value={withdrawInput}
             onChange={(e) => setWithdrawInput(e.target.value)}
@@ -166,14 +166,14 @@ export function CollateralPanel() {
             onClick={withdrawCollateral}
             className="mt-3 w-full rounded-xl bg-white/10 px-4 py-2.5 text-sm font-semibold text-white ring-1 ring-white/10 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            Withdraw available collateral
+            Withdraw available margin
           </button>
         </div>
       </div>
 
       <div className="mt-4 text-xs text-white/45">
         {!isConnected
-          ? "Connect a wallet on the Foundry/Anvil chain to manage collateral."
+          ? "Connect a wallet on the Foundry/Anvil chain to manage margin."
           : receipt.isLoading
             ? "Transaction pending..."
             : receipt.isSuccess

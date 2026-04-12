@@ -163,6 +163,7 @@ test("runKeeperCycle builds enter allocation from vault idle assets and executes
       registerVaultPosition: async () => ({ positionId: "1", txHash: "0xvault" }),
       executeRoute: async () => ({ executionId: "exec-1", txHash: "0xroute" }),
     },
+    persistSnapshot: false,
     writeSnapshot: async () => undefined,
     earnSnapshotStore: { filePath: join(tmp, "earn.sqlite") },
   }, { dryRun: false });

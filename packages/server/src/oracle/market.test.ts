@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
 
-import { replaceManagedTerms } from "../terms/store.js";
+import { readManagedTerms, replaceManagedTerms } from "../terms/store.js";
+import { appendPriceHistory, writeSnapshot } from "../services/snapshotFile.js";
 import type { IndexSnapshot, WeightedVault } from "../types.js";
-import { buildMarketOracleUpdate, runMarketOracleCycle } from "./market.js";
+import { buildMarketOracleUpdate, buildMarketOracleUpdates, runMarketOracleCycle } from "./market.js";
 
 function weightedVault(id: string, weightBps: number, recentApy7d: number): WeightedVault {
   return {
@@ -66,8 +67,14 @@ async function termStoreOptions() {
   return { filePath: join(dir, "terms.sqlite") };
 }
 
-test("buildMarketOracleUpdate computes weighted mark rate from selected vault APY and ETF USD price", async () => {
+async function snapshotStoreOptions() {
+  const dir = await mkdtemp(join(tmpdir(), "liyield-market-oracle-snapshot-test-"));
+  return { filePath: join(dir, "snapshots.sqlite") };
+}
+
+test("buildMarketOracleUpdate computes a lookback annualized mark rate from NAV history", async () => {
   const termStore = await termStoreOptions();
+  const snapshotStore = await snapshotStoreOptions();
   await replaceManagedTerms(
     [
       {
@@ -84,6 +91,17 @@ test("buildMarketOracleUpdate computes weighted mark rate from selected vault AP
     ],
     termStore
   );
+  await writeSnapshot(snapshot([weightedVault("morpho", 6000, 8.0), weightedVault("renzo", 4000, 5.0)], 1.0008), snapshotStore);
+  await appendPriceHistory(
+    {
+      etfId: "liyield-core",
+      timestamp: "2026-04-04T00:00:00.000Z",
+      priceUsd: 1,
+      navUsd: 80,
+      totalShares: 80,
+    },
+    snapshotStore
+  );
 
   const update = await buildMarketOracleUpdate(
     "liyield-core",
@@ -91,20 +109,22 @@ test("buildMarketOracleUpdate computes weighted mark rate from selected vault AP
     {
       now: () => new Date("2026-04-11T00:00:00.000Z"),
       termStore,
-      snapshotBuilder: async () =>
-        snapshot([weightedVault("morpho", 6000, 8.0), weightedVault("renzo", 4000, 5.0)], 1.25),
+      snapshotStore,
     }
   );
 
   assert.equal(update.termId, "TERM-7D-002");
-  assert.equal(update.markRateBps, 680);
-  assert.equal(update.markRateSource, "weighted-selected-apy7d");
-  assert.equal(update.collateralPriceUsd, 1.25);
-  assert.equal(update.collateralPriceUsdAtomic, "1250000000000000000");
+  assert.equal(update.baseRateBps, 417);
+  assert.equal(update.baseRateSource, "nav-lookback-return");
+  assert.equal(update.markRateBps, 417);
+  assert.equal(update.markRateSource, "nav-lookback-return");
+  assert.equal(update.collateralPriceUsd, 1.0008);
+  assert.equal(update.collateralPriceUsdAtomic, "1000800000000000000");
 });
 
-test("buildMarketOracleUpdate falls back to active term base rate when no selected vaults exist", async () => {
+test("buildMarketOracleUpdate falls back to active term base rate when NAV history is unavailable", async () => {
   const termStore = await termStoreOptions();
+  const snapshotStore = await snapshotStoreOptions();
   await replaceManagedTerms(
     [
       {
@@ -121,6 +141,7 @@ test("buildMarketOracleUpdate falls back to active term base rate when no select
     ],
     termStore
   );
+  await writeSnapshot(snapshot([weightedVault("cash", 0, 4.5)], 0.98), snapshotStore);
 
   const update = await buildMarketOracleUpdate(
     "liyield-core",
@@ -128,18 +149,21 @@ test("buildMarketOracleUpdate falls back to active term base rate when no select
     {
       now: () => new Date("2026-04-11T00:00:00.000Z"),
       termStore,
-      snapshotBuilder: async () => snapshot([weightedVault("cash", 0, 4.5)], 0.98),
+      snapshotStore,
     }
   );
 
   assert.equal(update.termId, "TERM-7D-003");
+  assert.equal(update.baseRateBps, 575);
+  assert.equal(update.baseRateSource, "active-term-base-rate");
   assert.equal(update.markRateBps, 575);
   assert.equal(update.markRateSource, "active-term-base-rate");
   assert.equal(update.collateralPriceUsdAtomic, "980000000000000000");
 });
 
-test("runMarketOracleCycle publishes mark rate and collateral USD price", async () => {
+test("buildMarketOracleUpdates returns both active and upcoming managed terms when termId is omitted", async () => {
   const termStore = await termStoreOptions();
+  const snapshotStore = await snapshotStoreOptions();
   await replaceManagedTerms(
     [
       {
@@ -153,8 +177,91 @@ test("runMarketOracleCycle publishes mark rate and collateral USD price", async 
         createdAt: "2026-04-10T00:00:00.000Z",
         source: "scheduler",
       },
+      {
+        termId: "TERM-7D-005",
+        sequence: 5,
+        durationDays: 7,
+        baseRateBps: 525,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-17T00:00:00.000Z",
+        maturityAt: "2026-04-24T00:00:00.000Z",
+        createdAt: "2026-04-11T00:00:00.000Z",
+        source: "scheduler",
+      },
     ],
     termStore
+  );
+  await writeSnapshot(snapshot([weightedVault("morpho", 10_000, 7.2)], 1.0004), snapshotStore);
+  await appendPriceHistory(
+    {
+      etfId: "liyield-core",
+      timestamp: "2026-04-04T00:00:00.000Z",
+      priceUsd: 1,
+      navUsd: 80,
+      totalShares: 80,
+    },
+    snapshotStore
+  );
+
+  const updates = await buildMarketOracleUpdates(
+    "liyield-core",
+    {},
+    {
+      now: () => new Date("2026-04-11T00:00:00.000Z"),
+      termStore,
+      snapshotStore,
+    }
+  );
+
+  assert.deepEqual(
+    updates.map((update) => [update.termId, update.baseRateBps, update.markRateBps]),
+    [
+      ["TERM-7D-004", 208, 208],
+      ["TERM-7D-005", 208, 208],
+    ]
+  );
+});
+
+test("runMarketOracleCycle publishes mark rate and collateral USD price", async () => {
+  const termStore = await termStoreOptions();
+  const snapshotStore = await snapshotStoreOptions();
+  await replaceManagedTerms(
+    [
+      {
+        termId: "TERM-7D-004",
+        sequence: 4,
+        durationDays: 7,
+        baseRateBps: 500,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-10T00:00:00.000Z",
+        maturityAt: "2026-04-17T00:00:00.000Z",
+        createdAt: "2026-04-10T00:00:00.000Z",
+        source: "scheduler",
+      },
+      {
+        termId: "TERM-7D-005",
+        sequence: 5,
+        durationDays: 7,
+        baseRateBps: 525,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-17T00:00:00.000Z",
+        maturityAt: "2026-04-24T00:00:00.000Z",
+        createdAt: "2026-04-11T00:00:00.000Z",
+        source: "scheduler",
+      },
+    ],
+    termStore
+  );
+  await writeSnapshot(snapshot([weightedVault("morpho", 10_000, 7.2)], 1.0004), snapshotStore);
+  await appendPriceHistory(
+    {
+      etfId: "liyield-core",
+      timestamp: "2026-04-04T00:00:00.000Z",
+      priceUsd: 1,
+      navUsd: 80,
+      totalShares: 80,
+    },
+    snapshotStore
   );
 
   const published: string[] = [];
@@ -164,8 +271,12 @@ test("runMarketOracleCycle publishes mark rate and collateral USD price", async 
     {
       now: () => new Date("2026-04-11T00:00:00.000Z"),
       termStore,
-      snapshotBuilder: async () => snapshot([weightedVault("morpho", 10_000, 7.2)], 1.1),
+      snapshotStore,
       publisher: {
+        configureTerm: async (term) => {
+          published.push(`base:${term.termId}:${term.baseRateBps}`);
+          return { txHash: "0xbase" };
+        },
         updateMarkRate: async ({ termId, markRateBps }) => {
           published.push(`mark:${termId}:${markRateBps}`);
           return { txHash: "0xmark" };
@@ -179,10 +290,35 @@ test("runMarketOracleCycle publishes mark rate and collateral USD price", async 
   );
 
   assert.equal(result.update.termId, "TERM-7D-004");
-  assert.equal(result.update.markRateBps, 720);
-  assert.deepEqual(published, ["mark:TERM-7D-004:720", "price:1100000000000000000"]);
+  assert.equal(result.update.baseRateBps, 208);
+  assert.equal(result.update.markRateBps, 208);
+  assert.equal(result.stored.update.termId, "TERM-7D-004");
+  assert.deepEqual(
+    result.updates?.map((update) => update.termId),
+    ["TERM-7D-004", "TERM-7D-005"]
+  );
+  assert.deepEqual(published, [
+    "base:TERM-7D-004:208",
+    "base:TERM-7D-005:208",
+    "mark:TERM-7D-004:208",
+    "mark:TERM-7D-005:208",
+    "price:1000400000000000000",
+  ]);
   assert.deepEqual(result.published, [
-    { kind: "markRate", status: "published", txHash: "0xmark" },
+    { kind: "baseRate", termId: "TERM-7D-004", status: "published", txHash: "0xbase" },
+    { kind: "baseRate", termId: "TERM-7D-005", status: "published", txHash: "0xbase" },
+    { kind: "markRate", termId: "TERM-7D-004", status: "published", txHash: "0xmark" },
+    { kind: "markRate", termId: "TERM-7D-005", status: "published", txHash: "0xmark" },
     { kind: "collateralPrice", status: "published", txHash: "0xprice" },
   ]);
+  assert.equal(result.storedStates?.length, 2);
+
+  const terms = await readManagedTerms(termStore);
+  assert.deepEqual(
+    terms.map((term) => [term.termId, term.baseRateBps]),
+    [
+      ["TERM-7D-004", 208],
+      ["TERM-7D-005", 208],
+    ]
+  );
 });

@@ -107,7 +107,7 @@ flowchart TD
 - 交易者把 `liYIELD` 作为抵押物存进 `YieldSwapMarket.sol`，然后开 fixed-vs-floating 的收益率仓位，并在之后减仓、平仓、被清算或到期结算。
 - LP 也存入 `liYIELD`，但进入的是公开流动性池，内部通过 `liquidityShares` 做份额记账。
 - 协议 Treasury 继续提供 settlement reserve 和 insurance，保证市场在公开 LP 深度不足时也能启动。
-- `Mark Rate Oracle` 负责更新当前 term 的盯市利率，用于健康度、主动减仓和平仓。
+- `Mark Rate Oracle` 负责同时更新 active + upcoming term 的盯市利率，用于健康度、主动减仓和平仓。
 - `Settlement Oracle` 把 term 最终 realized yield 写入 `SettlementIndex.sol`，再由 `YieldSwapMarket.sol` 读取并完成到期结算。
 - 交易者盈利时，资金先从 LP 流动性扣减，再扣协议 settlement reserve，最后动用 insurance。交易者亏损和交易手续费则优先回流 LP 流动性；如果当前没有 LP 资金，则回流协议 reserve。
 
@@ -421,6 +421,29 @@ flowchart TD
 5. 如果用户想交易未来收益率，而不是只持有 ETF，就把 `liYIELD` 抵押进 `YieldSwapMarket`。
 6. `YieldSwapMarket` 先从 term 曲线给出固定利率报价，开仓后在到期时按 `SettlementIndex` 的 realized yield 结算。
 
+### 衍生品 APY 曲线与结算基准
+
+Yield Swap 对应的标的不是某个池子某一刻的瞬时 APY，而是 `LiYield ETF` 在一个 term 期间的组合实现收益率。
+
+- 展示层可以继续画成一条 `term APY curve`
+- 真正用于结算的底层数据是 `term valuation / NAV curve`
+- 到期时先计算 term 区间收益率，再统一换算成年化利率 `realizedRateBps`
+- 交易中的 `markRateBps / fixedRateBps / realizedRateBps` 现在统一为同一口径的“term 对应年化收益率”
+
+当前 server 已补上这层 term 级持久化：
+
+- `oracle_term_valuation_snapshots`
+  记录某个 `termId` 期间每次 oracle valuation 对应的 `reportId / computedAt / totalValue`
+- `oracle_term_settlement_basis`
+  记录某个 term 当前绑定的 `startReportId / endReportId / latestReportId / settlementReportId`
+
+这意味着现在可以：
+
+- 按 term 回放估值曲线，而不是只看全局 valuation report
+- 让 `POST /api/oracle/settlement-from-valuations` 在不手填 `startReportId / endReportId` 的情况下，直接从 term basis 自动解析结算锚点
+- 让 `GET /api/oracle/term-apy-curve` 直接返回衍生品交易侧使用的年化 term 收益率曲线
+- 在后台 scheduler 中对已到期但未结算的 term 自动冻结 `endReportId` 并执行 settlement
+
 ## Monorepo
 
 - **Contracts**: `packages/contracts` (Foundry)
@@ -455,6 +478,12 @@ server 默认会拉起这些后台服务：
 - oracle valuation scheduler
 - market oracle scheduler
 - term lifecycle scheduler
+
+Weekly term 节奏：
+
+- 默认的 `7D term` 使用固定周节奏
+- 每一期都在周一 `08:00 UTC` 开始，并在下一个周一 `08:00 UTC` 到期
+- scheduler 会在配置好的 rollover lead window 内提前创建 `upcoming term`
 
 如果你想手动分别启动，也可以这样：
 
@@ -521,11 +550,17 @@ cd packages/server && npm install && npm run dev
 - `POST /api/keeper/reconcile-runs` — 轮询 LI.FI 路由状态，完成 exit run 的链上 divestment 记账
 - `POST /api/oracle/valuation-report` — 汇总 position value，生成 target NAV 报告，可通过 publisher 上报 vault
 - `POST /api/oracle/auto-valuation` — 读取配置好的 oracle owner 的 LI.FI Earn portfolio positions，映射到 vault managed positions，并可选上链发布
-- `POST /api/oracle/market-state` — 计算当前 active term 的 `markRateBps` 和 ETF 抵押物 USD price，并可选发布到 `YieldSwapMarket`
+- `POST /api/oracle/market-state` — 默认计算 active + upcoming 两个 managed term 的 `markRateBps`，并同步计算 ETF 抵押物 USD price；如果显式传入 `termId`，则只处理单个 term
+- `GET /api/oracle/market-states?termId=TERM-7D-001&limit=200` — 查询衍生品侧的年化 term 收益率 / mark rate 历史
+- `GET /api/oracle/term-apy-curve?termId=TERM-7D-001&limit=200` — 返回某个 term 的年化收益率曲线，包含 `points`、`latestPoint`、`summary`，其中保留兼容字段 `indicativeApy / realizedApy`，同时新增语义更明确的 `annualizedRate`
+- `GET /api/oracle/term-status?termId=TERM-7D-001` — 返回 term 生命周期状态、最新 market point、当前 settlement tracking 状态，适合做 term 卡片/详情页
 - `POST /api/oracle/settlement-report` — 根据起止 NAV 和净流入计算 realized yield，可通过 publisher 写入 `SettlementIndex`
-- `POST /api/oracle/settlement-from-valuations` — 基于两份已保存的 valuation report 直接生成 settlement，并可选上链发布
+- `POST /api/oracle/settlement-from-valuations` — 基于两份 valuation report 或 term basis 自动生成 settlement，并可选上链发布
+- `POST /api/oracle/auto-settlement` — 扫描已到期未结算的 term，自动冻结 `endReportId` 并生成 settlement
 - `GET /api/oracle/valuation-reports` — 查询已保存的 valuation reports
 - `GET /api/oracle/settlement-reports` — 查询已保存的 settlement reports，可按 `termId` 过滤
+- `GET /api/oracle/term-valuations?termId=TERM-7D-001&limit=200` — 查询某个 term 的 valuation 曲线
+- `GET /api/oracle/term-basis?termId=TERM-7D-001` — 查询某个 term 当前绑定的 settlement basis
 - `POST /api/admin/refresh` — 手动保存快照并追加一个新的 ETF 价格点
 - `POST /api/admin/earn-snapshot` — 手动采集并持久化一次 LI.FI Earn 数据快照
 - `GET /api/keeper/rebalance` — 对比当前目标和上次快照，生成再平衡 diff
@@ -536,6 +571,12 @@ cd packages/server && npm install && npm run dev
 - `LIFI_API_KEY`：用于携带合作方身份调用 LI.FI / LI.FI Earn API
 - `LIFI_EARN_API_BASE_URL`：LI.FI Earn Data API base URL，默认 `https://earn.li.fi/v1`
 - `LIYIELD_ADMIN_TOKEN`：用于保护 admin / keeper 路由；本地未设置时默认开放
+
+其中衍生品侧几个关键接口的职责建议这样区分：
+
+- `market-states`：原始时序点，适合调试 mark rate / collateral price 的小时级更新是否正常
+- `term-apy-curve`：交易图表接口，返回该 term 的 APY 曲线以及聚合 summary
+- `term-status`：term 级状态接口，返回 active / matured / settled 等生命周期状态，以及当前是否 `untracked` / `tracking` / `ready_to_settle` / `settled`
 - `LIYIELD_AUTO_REFRESH_ENABLED` / `LIYIELD_EARN_SNAPSHOT_ENABLED` / `LIYIELD_KEEPER_SCHEDULER_ENABLED` / `LIYIELD_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_MARKET_ORACLE_SCHEDULER_ENABLED` / `LIYIELD_TERM_SCHEDULER_ENABLED`：这些后台任务默认开启；只有显式设为 `false` 才关闭
 - `LIYIELD_AUTO_REFRESH_INTERVAL_MS` / `LIYIELD_AUTO_REFRESH_INITIAL_DELAY_MS` / `LIYIELD_EARN_SNAPSHOT_INTERVAL_MS` / `LIYIELD_EARN_SNAPSHOT_INITIAL_DELAY_MS` / `LIYIELD_EARN_SNAPSHOT_HISTORY_LIMIT`：控制自动刷新和 Earn 数据落盘任务的频率与保留数量
 - `LIYIELD_KEEPER_PRIVATE_KEY`：keeper 链上执行私钥；未设置时回退到 `PRIVATE_KEY`
@@ -587,7 +628,7 @@ cd packages/server && npm install && npm run dev
 - 支持使用 LI.FI Earn portfolio positions 作为估值输入源，并按 target token + chain 映射到 vault managed positions
 - 支持真实链上 publisher：可调用 `LiYieldVault.reportPositionValue`、`LiYieldVault.reportTargetValue` 和 `SettlementIndex.setSettlement`
 - 支持自动 scheduler：可按固定周期生成 valuation report，并可选自动上链发布
-- 支持独立 market oracle scheduler：可按 1 小时周期计算 active term 的 `markRateBps` 和 ETF 抵押物 USD price，并可选自动上链发布到 `YieldSwapMarket`
+- 支持独立 market oracle scheduler：可按 1 小时周期计算 active + upcoming term 的 `markRateBps` 和 ETF 抵押物 USD price，并可选自动上链发布到 `YieldSwapMarket`
 - 支持基于历史 valuation report 直接生成 settlement report，也可通过 `POST /api/oracle/settlement-from-valuations` 手动触发
 - 当前 report 持久化默认使用 SQLite，生产环境应再补数据库高可用、签名、quorum 和 dispute 机制
 

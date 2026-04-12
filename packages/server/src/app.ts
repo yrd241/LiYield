@@ -25,6 +25,9 @@ import { adminAuth } from "./middleware/adminAuth.js";
 import {
   appendSettlementReport,
   appendValuationReport,
+  readMarketOracleStates,
+  readTermSettlementBasis,
+  readTermValuationSnapshots,
   readSettlementReports,
   readValuationReports,
   type OracleReportStoreOptions,
@@ -39,6 +42,7 @@ import {
   type VaultOraclePublisher,
 } from "./oracle/reporter.js";
 import {
+  buildMarketOracleUpdate,
   runMarketOracleCycle,
   type MarketOraclePublisher,
 } from "./oracle/market.js";
@@ -50,6 +54,10 @@ import {
   updateMarketMarkRateOnchain,
 } from "./oracle/onchain.js";
 import {
+  buildTermStatus,
+  captureTermTrackedValuation,
+  buildTermApyCurve,
+  runAutoSettlementForMaturedTerms,
   runOracleSettlementCycle,
   runOracleValuationCycle,
 } from "./oracle/service.js";
@@ -76,6 +84,17 @@ import { configureManagedTermOnchain } from "./terms/onchain.js";
 const modeSchema = z.enum(["strategy", "equal"]).optional().default("strategy");
 const etfIdSchema = z.string().min(1).optional().default(defaultEtfId);
 const earnVaultSortSchema = z.enum(["apy", "tvl"]).optional();
+
+function deriveTermName(maturityAt: string): string {
+  const date = new Date(maturityAt);
+  if (Number.isNaN(date.getTime())) {
+    return "term-unknown";
+  }
+  const yyyy = String(date.getUTCFullYear());
+  const mm = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(date.getUTCDate()).padStart(2, "0");
+  return `term-${yyyy}${mm}${dd}`;
+}
 
 const allocationPlanSchema = z.object({
   etfId: z.string().min(1).optional(),
@@ -127,9 +146,15 @@ const oracleAutoValuationSchema = z.object({
 const oracleAutoSettlementSchema = z.object({
   publish: z.boolean().optional().default(false),
   termId: z.string().min(1).optional(),
-  startReportId: z.string().min(1),
-  endReportId: z.string().min(1),
+  startReportId: z.string().min(1).optional(),
+  endReportId: z.string().min(1).optional(),
   netFlows: z.string().regex(/^-?\d+$/).optional(),
+  clampNegativeToZero: z.boolean().optional(),
+});
+
+const oracleAutoSettleMaturedSchema = z.object({
+  publish: z.boolean().optional().default(false),
+  termId: z.string().min(1).optional(),
   clampNegativeToZero: z.boolean().optional(),
 });
 
@@ -155,6 +180,7 @@ export type AppDeps = {
   settlementPublisher?: SettlementPublisher;
   oracleValuationRunner?: typeof runOracleValuationCycle;
   oracleSettlementRunner?: typeof runOracleSettlementCycle;
+  oracleAutoSettlementRunner?: typeof runAutoSettlementForMaturedTerms;
   marketOracleRunner?: typeof runMarketOracleCycle;
   oracleReportStore?: OracleReportStoreOptions;
   marketOraclePublisher?: MarketOraclePublisher;
@@ -186,11 +212,13 @@ export function createApp(deps: AppDeps = {}): Hono {
     (serverConfig.oraclePrivateKey || serverConfig.keeperPrivateKey ? publishSettlementOnchain : undefined);
   const oracleValuationRunner = deps.oracleValuationRunner ?? runOracleValuationCycle;
   const oracleSettlementRunner = deps.oracleSettlementRunner ?? runOracleSettlementCycle;
+  const oracleAutoSettlementRunner = deps.oracleAutoSettlementRunner ?? runAutoSettlementForMaturedTerms;
   const marketOracleRunner = deps.marketOracleRunner ?? runMarketOracleCycle;
   const marketOraclePublisher =
     deps.marketOraclePublisher ??
     (serverConfig.oraclePrivateKey || serverConfig.keeperPrivateKey
       ? {
+          configureTerm: configureManagedTermOnchain,
           updateMarkRate: updateMarketMarkRateOnchain,
           updateCollateralPriceUsd: updateCollateralPriceUsdOnchain,
         }
@@ -236,8 +264,14 @@ export function createApp(deps: AppDeps = {}): Hono {
 <li><code>POST /api/oracle/market-state</code></li>
 <li><code>POST /api/oracle/settlement-report</code></li>
 <li><code>POST /api/oracle/settlement-from-valuations</code></li>
+<li><code>POST /api/oracle/auto-settlement</code></li>
+<li><code>GET /api/oracle/market-states</code></li>
+<li><code>GET /api/oracle/term-apy-curve</code></li>
+<li><code>GET /api/oracle/term-status</code></li>
 <li><code>GET /api/oracle/valuation-reports</code></li>
 <li><code>GET /api/oracle/settlement-reports</code></li>
+<li><code>GET /api/oracle/term-valuations</code></li>
+<li><code>GET /api/oracle/term-basis</code></li>
 <li><code>POST /api/admin/earn-snapshot</code></li>
 <li><code>POST /api/admin/terms/ensure</code></li>
 </ul>
@@ -271,8 +305,14 @@ export function createApp(deps: AppDeps = {}): Hono {
         oracleMarketState: "POST /api/oracle/market-state",
         oracleSettlementReport: "POST /api/oracle/settlement-report",
         oracleSettlementFromValuations: "POST /api/oracle/settlement-from-valuations",
+        oracleAutoSettlement: "POST /api/oracle/auto-settlement",
+        oracleMarketStates: "GET /api/oracle/market-states",
+        oracleTermApyCurve: "GET /api/oracle/term-apy-curve",
+        oracleTermStatus: "GET /api/oracle/term-status",
         oracleValuationReports: "GET /api/oracle/valuation-reports",
         oracleSettlementReports: "GET /api/oracle/settlement-reports",
+        oracleTermValuations: "GET /api/oracle/term-valuations",
+        oracleTermBasis: "GET /api/oracle/term-basis",
         adminEarnSnapshot: "POST /api/admin/earn-snapshot",
         adminEnsureTerms: "POST /api/admin/terms/ensure",
       },
@@ -391,6 +431,7 @@ export function createApp(deps: AppDeps = {}): Hono {
       term
         ? {
             ...term,
+            termName: term.termName ?? deriveTermName(term.maturityAt),
             termIdHex: keccak256(toBytes(term.termId)),
           }
         : null;
@@ -504,8 +545,12 @@ export function createApp(deps: AppDeps = {}): Hono {
         : await publishPositionValuations(report, vaultOraclePublisher ?? {})
       : [];
     const stored = await appendValuationReport(report, published, deps.oracleReportStore);
+    const termSnapshot = await captureTermTrackedValuation(stored, {
+      reportStore: deps.oracleReportStore,
+      termStore: deps.termStore,
+    });
 
-    return c.json({ report, published, stored });
+    return c.json({ report, published, stored, termSnapshot });
   });
 
   app.post("/api/oracle/auto-valuation", adminAuth, async (c) => {
@@ -520,6 +565,7 @@ export function createApp(deps: AppDeps = {}): Hono {
       {
         publisher: vaultOraclePublisher,
         reportStore: deps.oracleReportStore,
+        termStore: deps.termStore,
       }
     );
     return c.json(result);
@@ -537,6 +583,7 @@ export function createApp(deps: AppDeps = {}): Hono {
       {
         publisher: marketOraclePublisher,
         termStore: deps.termStore,
+        reportStore: deps.oracleReportStore,
       }
     );
     return c.json(result);
@@ -545,11 +592,18 @@ export function createApp(deps: AppDeps = {}): Hono {
   app.post("/api/oracle/settlement-report", adminAuth, async (c) => {
     const json = await c.req.json();
     const input = settlementReportSchema.parse(json);
-    const termId = input.termId ?? (await resolveSettlementTerm({ store: deps.termStore }))?.termId;
+    const term = input.termId
+      ? (await listManagedTermsWithStatus({ store: deps.termStore })).find((item) => item.termId === input.termId) ?? null
+      : await resolveSettlementTerm({ store: deps.termStore });
+    const termId = term?.termId ?? input.termId;
     if (!termId) {
       return c.json({ error: "no managed settlement term available" }, 400);
     }
-    const report = buildSettlementReport(termId, input);
+    const report = buildSettlementReport(termId, {
+      ...input,
+      termStartsAt: term?.startsAt,
+      termMaturityAt: term?.maturityAt,
+    });
     const published = input.publish ? await publishSettlementReport(report, settlementPublisher) : null;
     const stored = await appendSettlementReport(report, published, deps.oracleReportStore);
     return c.json({ report, published, stored });
@@ -566,10 +620,80 @@ export function createApp(deps: AppDeps = {}): Hono {
     return c.json(result);
   });
 
+  app.post("/api/oracle/auto-settlement", adminAuth, async (c) => {
+    const json = await c.req.json().catch(() => ({}));
+    const input = oracleAutoSettleMaturedSchema.parse(json);
+    const result = await oracleAutoSettlementRunner(input, {
+      publisher: settlementPublisher,
+      reportStore: deps.oracleReportStore,
+      termStore: deps.termStore,
+    });
+    return c.json(result);
+  });
+
   app.get("/api/oracle/valuation-reports", adminAuth, async (c) => {
     const limit = Math.max(0, Number(c.req.query("limit")) || 20);
     const reports = await readValuationReports({ limit }, deps.oracleReportStore);
     return c.json({ reports });
+  });
+
+  app.get("/api/oracle/market-states", adminAuth, async (c) => {
+    const limit = Math.max(0, Number(c.req.query("limit")) || 50);
+    const etfId = c.req.query("etfId") ?? undefined;
+    const termId = c.req.query("termId") ?? undefined;
+    const states = await readMarketOracleStates({ etfId, termId, limit }, deps.oracleReportStore);
+    return c.json({ states });
+  });
+
+  app.get("/api/oracle/term-apy-curve", adminAuth, async (c) => {
+    const termId = c.req.query("termId");
+    if (!termId) {
+      return c.json({ error: "termId is required" }, 400);
+    }
+    const limit = Math.max(0, Number(c.req.query("limit")) || 200);
+    const latestPoint = await buildMarketOracleUpdate(defaultEtfId, { termId }, {
+      snapshotStore: deps.snapshotStore,
+      termStore: deps.termStore,
+    })
+      .then((update) => ({
+        computedAt: update.computedAt,
+        markRateBps: update.markRateBps,
+        indicativeApy: update.markRateBps / 100,
+        annualizedRate: update.markRateBps / 100,
+        collateralPriceUsd: update.collateralPriceUsd,
+      }))
+      .catch(() => null);
+    const curve = await buildTermApyCurve(termId, {
+      reportStore: deps.oracleReportStore,
+      limit,
+      latestPoint,
+    });
+    return c.json(curve);
+  });
+
+  app.get("/api/oracle/term-status", adminAuth, async (c) => {
+    const termId = c.req.query("termId");
+    if (!termId) {
+      return c.json({ error: "termId is required" }, 400);
+    }
+    const latestPoint = await buildMarketOracleUpdate(defaultEtfId, { termId }, {
+      snapshotStore: deps.snapshotStore,
+      termStore: deps.termStore,
+    })
+      .then((update) => ({
+        computedAt: update.computedAt,
+        markRateBps: update.markRateBps,
+        indicativeApy: update.markRateBps / 100,
+        annualizedRate: update.markRateBps / 100,
+        collateralPriceUsd: update.collateralPriceUsd,
+      }))
+      .catch(() => null);
+    const status = await buildTermStatus(termId, {
+      reportStore: deps.oracleReportStore,
+      termStore: deps.termStore,
+      latestPoint,
+    });
+    return c.json(status);
   });
 
   app.get("/api/oracle/settlement-reports", adminAuth, async (c) => {
@@ -577,6 +701,25 @@ export function createApp(deps: AppDeps = {}): Hono {
     const termId = c.req.query("termId") ?? undefined;
     const reports = await readSettlementReports({ termId, limit }, deps.oracleReportStore);
     return c.json({ reports });
+  });
+
+  app.get("/api/oracle/term-valuations", adminAuth, async (c) => {
+    const termId = c.req.query("termId");
+    if (!termId) {
+      return c.json({ error: "termId is required" }, 400);
+    }
+    const limit = Math.max(0, Number(c.req.query("limit")) || 200);
+    const snapshots = await readTermValuationSnapshots({ termId, limit }, deps.oracleReportStore);
+    return c.json({ termId, snapshots });
+  });
+
+  app.get("/api/oracle/term-basis", adminAuth, async (c) => {
+    const termId = c.req.query("termId");
+    if (!termId) {
+      return c.json({ error: "termId is required" }, 400);
+    }
+    const basis = await readTermSettlementBasis(termId, deps.oracleReportStore);
+    return c.json({ termId, basis });
   });
 
   app.post("/api/admin/refresh", adminAuth, async (c) => {

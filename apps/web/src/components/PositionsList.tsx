@@ -1,22 +1,60 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useAccount, useReadContract, useReadContracts, useWriteContract, useWaitForTransactionReceipt } from "wagmi";
-import { formatUnits } from "viem";
+import { formatUnits, parseUnits } from "viem";
 
 import { contracts, hasDemoDeployment } from "../lib/contracts";
-import { formatPct } from "../lib/format";
+import { fetchTradingTerms, type TradingTerm } from "../lib/api";
+import { formatAnnualizedReturnFromBps, formatPct, formatUsd } from "../lib/format";
 
 const ZERO = BigInt(0);
+const BPS = BigInt(10_000);
+const YEAR_SECONDS = BigInt(365 * 24 * 60 * 60);
 
 function toToken(value: bigint) {
   return Number(formatUnits(value, 18)).toLocaleString("en-US", { maximumFractionDigits: 4 });
 }
 
+function toSignedToken(value: bigint) {
+  const sign = value > ZERO ? "+" : value < ZERO ? "-" : "";
+  const absolute = value < ZERO ? -value : value;
+  return `${sign}${Number(formatUnits(absolute, 18)).toLocaleString("en-US", { maximumFractionDigits: 4 })}`;
+}
+
 export function PositionsList() {
   const { address, isConnected } = useAccount();
+  const [liquidationInputs, setLiquidationInputs] = useState<Record<string, string>>({});
+  const [tradingTerms, setTradingTerms] = useState<{ activeTerm: TradingTerm | null; upcomingTerm: TradingTerm | null }>();
   const { writeContractAsync, data: hash, isPending, error } = useWriteContract();
   const receipt = useWaitForTransactionReceipt({ hash });
+
+  useEffect(() => {
+    let cancelled = false;
+
+    fetchTradingTerms()
+      .then((result) => {
+        if (!cancelled) setTradingTerms(result);
+      })
+      .catch(() => {
+        if (!cancelled) setTradingTerms(undefined);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const termMetaByHex = useMemo(() => {
+    const map = new Map<string, { label: string }>();
+    for (const term of [tradingTerms?.activeTerm, tradingTerms?.upcomingTerm]) {
+      if (!term) continue;
+      map.set(term.termIdHex.toLowerCase(), {
+        label: term.termName ?? term.termId,
+      });
+    }
+    return map;
+  }, [tradingTerms]);
 
   const nextPosition = useReadContract({
     ...contracts.yieldSwapMarket,
@@ -57,14 +95,53 @@ export function PositionsList() {
           settled: value[6],
         };
       })
-      .filter((item): item is NonNullable<typeof item> => item !== null && item.owner.toLowerCase() === address.toLowerCase());
+      .filter(
+        (item): item is NonNullable<typeof item> =>
+          item !== null &&
+          item.owner.toLowerCase() === address.toLowerCase() &&
+          !item.settled &&
+          item.notional > ZERO
+      );
   }, [address, ids, positions.data]);
+
+  const health = useReadContracts({
+    contracts: mine.map((position) => ({
+      ...contracts.yieldSwapMarket,
+      functionName: "getAccountHealth",
+      args: [position.owner as `0x${string}`, position.termId],
+    })),
+    query: { enabled: isConnected && hasDemoDeployment && mine.length > 0 },
+  });
+
+  const termMarkets = useReadContracts({
+    contracts: mine.map((position) => ({
+      ...contracts.yieldSwapMarket,
+      functionName: "termMarkets",
+      args: [position.termId],
+    })),
+    query: { enabled: isConnected && hasDemoDeployment && mine.length > 0 },
+  });
+
+  const collateralPrice = useReadContract({
+    ...contracts.yieldSwapMarket,
+    functionName: "collateralPriceUsd",
+    query: { enabled: isConnected && hasDemoDeployment },
+  });
 
   async function settle(positionId: bigint) {
     await writeContractAsync({
       ...contracts.yieldSwapMarket,
       functionName: "settlePosition",
       args: [positionId],
+    });
+  }
+
+  async function liquidate(positionId: bigint, closeNotional: bigint) {
+    if (closeNotional <= ZERO) return;
+    await writeContractAsync({
+      ...contracts.yieldSwapMarket,
+      functionName: "liquidatePosition",
+      args: [positionId, closeNotional],
     });
   }
 
@@ -75,39 +152,134 @@ export function PositionsList() {
         Demo view of on-chain positions stored in <span className="font-mono">YieldSwapMarket</span>.
       </div>
 
-      <div className="mt-5 overflow-hidden rounded-2xl border border-white/10">
-        <div className="grid grid-cols-12 bg-white/5 px-4 py-3 text-xs font-medium text-white/60">
-          <div className="col-span-2">ID</div>
-          <div className="col-span-2">Side</div>
-          <div className="col-span-2 text-right">Notional</div>
-          <div className="col-span-2 text-right">Collateral</div>
-          <div className="col-span-2 text-right">Fixed rate</div>
-          <div className="col-span-2 text-right">Action</div>
+      <div className="mt-5 overflow-x-auto rounded-2xl border border-white/10">
+        <div className="grid min-w-[1010px] grid-cols-[56px_132px_52px_84px_84px_92px_92px_104px_120px_164px] bg-white/5 px-3 py-3 text-[11px] font-medium text-white/60">
+          <div>ID</div>
+          <div>Term</div>
+          <div>Side</div>
+          <div className="text-right">Size</div>
+          <div className="text-right">Margin</div>
+          <div className="text-right">Fixed</div>
+          <div className="text-right">Mark</div>
+          <div className="text-right">PnL (USD)</div>
+          <div className="text-right">PnL (LY)</div>
+          <div className="text-right">Actions</div>
         </div>
         <div className="divide-y divide-white/10">
-          {mine.map((position) => (
-            <div key={position.id.toString()} className="grid grid-cols-12 items-center px-4 py-4 text-sm">
-              <div className="col-span-2 text-white">#{position.id.toString()}</div>
-              <div className="col-span-2 text-white/80">{position.side === 0 ? "Long" : "Short"}</div>
-              <div className="col-span-2 text-right text-white/80">{toToken(position.notional)}</div>
-              <div className="col-span-2 text-right text-white/80">{toToken(position.collateralAmount)}</div>
-              <div className="col-span-2 text-right text-white/80">{formatPct(Number(position.fixedRateBps) / 100)}</div>
-              <div className="col-span-2 text-right">
+          {mine.map((position, index) => {
+            const healthResult = health.data?.[index].result as readonly [bigint, bigint, boolean] | undefined;
+            const termMarket = termMarkets.data?.[index].result as
+              | readonly [bigint, bigint, bigint, bigint, bigint, bigint, boolean, boolean, bigint]
+              | undefined;
+            const liquidationInput = liquidationInputs[position.id.toString()] ?? "";
+            let closeNotional = ZERO;
+            try {
+              closeNotional = liquidationInput ? parseUnits(liquidationInput, 18) : ZERO;
+            } catch {
+              closeNotional = ZERO;
+            }
+            const markRateBps = termMarket ? termMarket[3] : undefined;
+            const termDurationSeconds = termMarket ? termMarket[8] : undefined;
+            const rateDelta =
+              markRateBps === undefined
+                ? undefined
+                : position.side === 0
+                  ? BigInt(markRateBps) - BigInt(position.fixedRateBps)
+                  : BigInt(position.fixedRateBps) - BigInt(markRateBps);
+            const unrealizedPnl =
+              rateDelta === undefined || termDurationSeconds === undefined
+                ? undefined
+                : (position.notional * rateDelta * termDurationSeconds) / (BPS * YEAR_SECONDS);
+            const collateralPriceUsd = collateralPrice.data as bigint | undefined;
+            const unrealizedPnlUsd =
+              unrealizedPnl === undefined || collateralPriceUsd === undefined
+                ? undefined
+                : Number(formatUnits((unrealizedPnl * collateralPriceUsd) / 10n ** 18n, 18));
+
+            return (
+            <div
+              key={position.id.toString()}
+              className="grid min-w-[1010px] grid-cols-[56px_132px_52px_84px_84px_92px_92px_104px_120px_164px] items-center px-3 py-3 text-sm"
+            >
+              <div className="text-white">#{position.id.toString()}</div>
+              <div className="truncate text-white/80">
+                {termMetaByHex.get(position.termId.toLowerCase())?.label ?? "Unknown Term"}
+              </div>
+              <div className="text-white/80">{position.side === 0 ? "Long" : "Short"}</div>
+              <div className="text-right text-white/80">{toToken(position.notional)}</div>
+              <div className="text-right text-white/80">{toToken(position.collateralAmount)}</div>
+              <div className="text-right text-white/80">{formatAnnualizedReturnFromBps(Number(position.fixedRateBps))}</div>
+              <div className="text-right text-white/80">
+                {termMarket ? formatAnnualizedReturnFromBps(Number(termMarket[3])) : "—"}
+              </div>
+              <div
+                className={`text-right ${
+                  unrealizedPnlUsd === undefined
+                    ? "text-white/50"
+                    : unrealizedPnlUsd > 0
+                      ? "text-emerald-300"
+                      : unrealizedPnlUsd < 0
+                        ? "text-rose-300"
+                        : "text-white/70"
+                }`}
+              >
+                {unrealizedPnlUsd === undefined ? "—" : formatUsd(unrealizedPnlUsd)}
+              </div>
+              <div
+                className={`text-right ${
+                  unrealizedPnl === undefined
+                    ? "text-white/50"
+                    : unrealizedPnl > ZERO
+                      ? "text-emerald-300"
+                      : unrealizedPnl < ZERO
+                        ? "text-rose-300"
+                        : "text-white/70"
+                }`}
+              >
+                {unrealizedPnl === undefined ? "—" : `${toSignedToken(unrealizedPnl)} LY`}
+              </div>
+              <div className="flex flex-col items-end gap-2 text-right">
+                <div className="text-[10px] leading-tight text-white/45">
+                  {healthResult ? formatPct(Number(healthResult[1]) / 100) : "—"}
+                  {" · "}
+                  {healthResult?.[2] ? "liq" : "ok"}
+                </div>
                 {position.settled ? (
                   <span className="text-xs text-emerald-300">Settled</span>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => settle(position.id)}
-                    disabled={isPending}
-                    className="rounded-full bg-white/10 px-3 py-1.5 text-xs font-semibold text-white ring-1 ring-white/10 disabled:opacity-40"
-                  >
-                    Settle
-                  </button>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => settle(position.id)}
+                      disabled={isPending}
+                      className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white ring-1 ring-white/10 disabled:opacity-40"
+                    >
+                      Settle
+                    </button>
+                    <input
+                      value={liquidationInput}
+                      onChange={(event) =>
+                        setLiquidationInputs((current) => ({
+                          ...current,
+                          [position.id.toString()]: event.target.value,
+                        }))
+                      }
+                      placeholder="size"
+                      className="w-14 rounded-full border border-white/10 bg-black/30 px-2.5 py-1 text-[11px] text-white outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => liquidate(position.id, closeNotional)}
+                      disabled={isPending || closeNotional <= ZERO}
+                      className="rounded-full bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-200 ring-1 ring-rose-400/20 disabled:opacity-40"
+                    >
+                      Liq
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
-          ))}
+          )})}
           {mine.length === 0 ? (
             <div className="px-4 py-8 text-sm text-white/60">No positions found for the connected wallet yet.</div>
           ) : null}

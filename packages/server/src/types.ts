@@ -179,6 +179,18 @@ export type EarnDataSnapshot = {
   vaults: WeightedVault[];
 };
 
+export type ManagedTermBasket = {
+  termId: string;
+  etfId: string;
+  mode: IndexWeightMode;
+  capturedAt: string;
+  snapshotComputedAt: string;
+  earnSnapshotComputedAt: string | null;
+  candidateVaults: WeightedVault[];
+  selectedVaults: WeightedVault[];
+  source: "persisted-snapshot" | "live-fallback";
+};
+
 export type AllocationPlanRequest = {
   etfId?: string;
   treasuryChain: number;

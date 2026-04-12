@@ -43,6 +43,8 @@ test("ensureTermLifecycle bootstraps an initial active term and configures it on
 
   assert.equal(result.activeTerm?.termId, "TERM-7D-001");
   assert.equal(result.activeTerm?.status, "active");
+  assert.equal(result.activeTerm?.startsAt, "2026-04-06T08:00:00.000Z");
+  assert.equal(result.activeTerm?.maturityAt, "2026-04-13T08:00:00.000Z");
   assert.equal(result.createdTerms.length, 0);
   assert.deepEqual(configured, ["TERM-7D-001"]);
   assert.equal(result.configuredTerms.length, 1);
@@ -58,8 +60,8 @@ test("ensureTermLifecycle creates an upcoming term near maturity", async () => {
       durationDays: 7,
       baseRateBps: 500,
       rateScalarBps: 1000,
-      startsAt: "2026-04-01T00:00:00.000Z",
-      maturityAt: "2026-04-12T00:00:00.000Z",
+      startsAt: "2026-04-06T08:00:00.000Z",
+      maturityAt: "2026-04-13T08:00:00.000Z",
       createdAt: "2026-04-01T00:00:00.000Z",
       source: "scheduler",
       configuredOnchainAt: "2026-04-01T00:01:00.000Z",
@@ -68,7 +70,7 @@ test("ensureTermLifecycle creates an upcoming term near maturity", async () => {
   await replaceManagedTerms(records, store);
 
   const result = await ensureTermLifecycle({
-    now: () => new Date("2026-04-11T12:00:00.000Z"),
+    now: () => new Date("2026-04-12T12:00:00.000Z"),
     store,
     deploymentLoader: () => deployment(),
     rolloverLeadMs: 24 * 60 * 60 * 1000,
@@ -77,12 +79,13 @@ test("ensureTermLifecycle creates an upcoming term near maturity", async () => {
   assert.equal(result.activeTerm?.termId, "TERM-7D-001");
   assert.equal(result.upcomingTerm?.termId, "TERM-7D-002");
   assert.equal(result.createdTerms.length, 1);
-  assert.equal(result.createdTerms[0].startsAt, "2026-04-12T00:00:00.000Z");
-  assert.equal(result.createdTerms[0].maturityAt, "2026-04-19T00:00:00.000Z");
+  assert.equal(result.createdTerms[0].startsAt, "2026-04-13T08:00:00.000Z");
+  assert.equal(result.createdTerms[0].maturityAt, "2026-04-20T08:00:00.000Z");
 });
 
-test("listManagedTermsWithStatus marks matured and upcoming terms correctly", async () => {
+test("ensureTermLifecycle auto-configures both active and upcoming terms", async () => {
   const store = await tempStore();
+  const configured: string[] = [];
   await replaceManagedTerms(
     [
       {
@@ -91,22 +94,60 @@ test("listManagedTermsWithStatus marks matured and upcoming terms correctly", as
         durationDays: 7,
         baseRateBps: 500,
         rateScalarBps: 1000,
-        startsAt: "2026-04-01T00:00:00.000Z",
-        maturityAt: "2026-04-08T00:00:00.000Z",
+        startsAt: "2026-04-06T08:00:00.000Z",
+        maturityAt: "2026-04-13T08:00:00.000Z",
         createdAt: "2026-04-01T00:00:00.000Z",
         source: "scheduler",
+        configuredOnchainAt: "2026-04-01T00:01:00.000Z",
       },
+    ],
+    store
+  );
+
+  const result = await ensureTermLifecycle({
+    now: () => new Date("2026-04-12T12:00:00.000Z"),
+    store,
+    autoConfigureOnchain: true,
+    rolloverLeadMs: 24 * 60 * 60 * 1000,
+    onchainConfigurer: async (term) => {
+      configured.push(term.termId);
+      return { txHash: `0x${term.sequence}` };
+    },
+  });
+
+  assert.equal(result.activeTerm?.termId, "TERM-7D-001");
+  assert.equal(result.upcomingTerm?.termId, "TERM-7D-002");
+  assert.deepEqual(configured, ["TERM-7D-002"]);
+  assert.equal(result.configuredTerms.length, 1);
+  assert.equal(result.configuredTerms[0].termId, "TERM-7D-002");
+});
+
+test("listManagedTermsWithStatus marks matured and upcoming terms correctly", async () => {
+  const store = await tempStore();
+  await replaceManagedTerms(
+    [
       {
-        termId: "TERM-7D-002",
-        sequence: 2,
-        durationDays: 7,
-        baseRateBps: 500,
-        rateScalarBps: 1000,
-        startsAt: "2026-04-12T00:00:00.000Z",
-        maturityAt: "2026-04-19T00:00:00.000Z",
-        createdAt: "2026-04-08T00:00:00.000Z",
-        source: "scheduler",
-      },
+        termId: "TERM-7D-001",
+      sequence: 1,
+      durationDays: 7,
+      baseRateBps: 500,
+      rateScalarBps: 1000,
+      startsAt: "2026-04-01T00:00:00.000Z",
+      maturityAt: "2026-04-08T00:00:00.000Z",
+      createdAt: "2026-04-01T00:00:00.000Z",
+      source: "scheduler",
+    },
+    {
+      termId: "TERM-7D-002",
+      sequence: 2,
+      durationDays: 7,
+      baseRateBps: 500,
+      rateScalarBps: 1000,
+      startsAt: "2026-04-13T08:00:00.000Z",
+      maturityAt: "2026-04-20T08:00:00.000Z",
+      createdAt: "2026-04-08T00:00:00.000Z",
+      source: "scheduler",
+    },
     ],
     store
   );
@@ -123,4 +164,17 @@ test("listManagedTermsWithStatus marks matured and upcoming terms correctly", as
       ["TERM-7D-002", "upcoming"],
     ]
   );
+});
+
+test("ensureTermLifecycle aligns weekly terms to Monday 08:00 UTC boundaries", async () => {
+  const store = await tempStore();
+
+  const result = await ensureTermLifecycle({
+    now: () => new Date("2026-04-12T23:59:59.000Z"),
+    store,
+    deploymentLoader: () => deployment(),
+  });
+
+  assert.equal(result.activeTerm?.startsAt, "2026-04-06T08:00:00.000Z");
+  assert.equal(result.activeTerm?.maturityAt, "2026-04-13T08:00:00.000Z");
 });

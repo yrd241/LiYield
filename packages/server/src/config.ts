@@ -107,8 +107,8 @@ export const defaultEtfs: readonly EtfConfig[] = [
     name: "LiYield Core ETF",
     description: "Weekly top-3 momentum ETF over supported Earn targets.",
     strategyId: "weekly-top3-apy7d",
-    totalShares: 1_000_000,
-    navUsd: 1_000_000,
+    totalShares: 0.01,
+    navUsd: 0.01,
   },
 ] as const;
 
@@ -130,12 +130,19 @@ export const serverConfig = {
   dynamicUniverseEnabled: process.env.LIYIELD_DYNAMIC_UNIVERSE_ENABLED
     ? process.env.LIYIELD_DYNAMIC_UNIVERSE_ENABLED !== "false"
     : !isNodeTestRuntime,
+  /** Guardrail: reject dynamically discovered vaults whose current APY is non-positive. */
+  dynamicUniverseRequirePositiveCurrentApy:
+    process.env.LIYIELD_DYNAMIC_UNIVERSE_REQUIRE_POSITIVE_CURRENT_APY !== "false",
+  /** Guardrail: ignore dynamically discovered vaults with implausibly high trailing 7d APY. */
+  dynamicUniverseMaxRecentApy7d: Number(process.env.LIYIELD_DYNAMIC_UNIVERSE_MAX_RECENT_APY7D) || 50,
+  /** Guardrail: ignore dynamically discovered vaults with implausible share prices. */
+  dynamicUniverseMaxPriceUsd: Number(process.env.LIYIELD_DYNAMIC_UNIVERSE_MAX_PRICE_USD) || 1_000_000,
   /** Default history length returned by the price history endpoint. */
   priceHistoryLimit: Number(process.env.LIYIELD_PRICE_HISTORY_LIMIT) || 52,
   /** Enable background snapshot + price recording on an interval. */
   autoRefreshEnabled: process.env.LIYIELD_AUTO_REFRESH_ENABLED !== "false",
-  /** Background refresh interval in milliseconds. Default: 1 hour. */
-  autoRefreshIntervalMs: Number(process.env.LIYIELD_AUTO_REFRESH_INTERVAL_MS) || 60 * 60 * 1000,
+  /** Background refresh interval in milliseconds. Default: 1 minute for local demo visibility. */
+  autoRefreshIntervalMs: Number(process.env.LIYIELD_AUTO_REFRESH_INTERVAL_MS) || 60 * 1000,
   /** Delay before the first scheduled refresh after boot. Default: 10 seconds. */
   autoRefreshInitialDelayMs: Number(process.env.LIYIELD_AUTO_REFRESH_INITIAL_DELAY_MS) || 10 * 1000,
   /** Enable background LI.FI Earn data persistence on an interval. */

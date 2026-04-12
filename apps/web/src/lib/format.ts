@@ -15,3 +15,12 @@ export function formatPct(n: number): string {
   return `${n.toFixed(2)}%`;
 }
 
+export function formatApyFromBps(bps: number): string {
+  if (!Number.isFinite(bps)) return "-";
+  return formatPct(bps / 100);
+}
+
+export function formatAnnualizedReturnFromBps(bps: number): string {
+  if (!Number.isFinite(bps)) return "-";
+  return formatPct(bps / 100);
+}

@@ -6,6 +6,7 @@ import test from "node:test";
 
 import type { IndexSnapshot, WeightedVault } from "./types.js";
 import { createApp } from "./app.js";
+import { appendMarketOracleState } from "./oracle/reportStore.js";
 import { appendEarnDataSnapshot } from "./services/earnSnapshotStore.js";
 import { writeSnapshot } from "./services/snapshotFile.js";
 import { replaceManagedTerms } from "./terms/store.js";
@@ -275,7 +276,7 @@ test("POST /api/oracle/settlement-report resolves default term from registry whe
   assert.equal(res.status, 200);
   const body = (await res.json()) as { report: { termId: string; realizedRateBps: number } };
   assert.equal(body.report.termId, "TERM-7D-001");
-  assert.equal(body.report.realizedRateBps, 500);
+  assert.equal(body.report.realizedRateBps, 26071);
 });
 
 test("POST /api/oracle/auto-valuation runs the LI.FI-backed oracle valuation cycle", async () => {
@@ -326,14 +327,38 @@ test("POST /api/oracle/market-state computes and publishes mark rate plus collat
         computedAt: "2026-04-11T00:00:00.000Z",
         etfId: "liyield-core",
         termId: "TERM-7D-002",
+        baseRateBps: 680,
+        baseRateSource: "weighted-selected-apy7d",
         collateralPriceUsd: 1.25,
         collateralPriceUsdAtomic: "1250000000000000000",
         markRateBps: 680,
         markRateSource: "weighted-selected-apy7d",
         collateralPriceSource: "index-price",
       },
+      stored: {
+        stateId: "market:TERM-7D-002:2026-04-11T00:00:00.000Z",
+        etfId: "liyield-core",
+        termId: "TERM-7D-002",
+        createdAt: "2026-04-11T00:00:01.000Z",
+        update: {
+          computedAt: "2026-04-11T00:00:00.000Z",
+          etfId: "liyield-core",
+          termId: "TERM-7D-002",
+          baseRateBps: 680,
+          baseRateSource: "weighted-selected-apy7d",
+          collateralPriceUsd: 1.25,
+          collateralPriceUsdAtomic: "1250000000000000000",
+          markRateBps: 680,
+          markRateSource: "weighted-selected-apy7d",
+          collateralPriceSource: "index-price",
+        },
+        published: [
+          { kind: "markRate", termId: "TERM-7D-002", status: "published", txHash: "0xmark" },
+          { kind: "collateralPrice", status: "published", txHash: "0xprice" },
+        ],
+      },
       published: [
-        { kind: "markRate", status: "published", txHash: "0xmark" },
+        { kind: "markRate", termId: "TERM-7D-002", status: "published", txHash: "0xmark" },
         { kind: "collateralPrice", status: "published", txHash: "0xprice" },
       ],
     }),
@@ -354,9 +379,186 @@ test("POST /api/oracle/market-state computes and publishes mark rate plus collat
   assert.equal(body.update.markRateBps, 680);
   assert.equal(body.update.collateralPriceUsd, 1.25);
   assert.deepEqual(body.published, [
-    { kind: "markRate", status: "published", txHash: "0xmark" },
+    { kind: "markRate", termId: "TERM-7D-002", status: "published", txHash: "0xmark" },
     { kind: "collateralPrice", status: "published", txHash: "0xprice" },
   ]);
+});
+
+test("GET /api/oracle/market-states returns persisted indicative APY / mark rate history", async () => {
+  const stores = await tempStorePaths();
+  await appendMarketOracleState(
+    {
+      computedAt: "2026-04-08T00:00:00.000Z",
+      etfId: "liyield-core",
+      termId: "TERM-7D-001",
+      baseRateBps: 725,
+      baseRateSource: "weighted-selected-apy7d",
+      collateralPriceUsd: 1.01,
+      collateralPriceUsdAtomic: "1010000000000000000",
+      markRateBps: 725,
+      markRateSource: "weighted-selected-apy7d",
+      collateralPriceSource: "index-price",
+    },
+    [],
+    stores.oracleReportStore
+  );
+
+  const res = await createApp(stores).request("/api/oracle/market-states?termId=TERM-7D-001&limit=5");
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { states: Array<{ termId: string; update: { markRateBps: number } }> };
+  assert.equal(body.states.length, 1);
+  assert.equal(body.states[0].termId, "TERM-7D-001");
+  assert.equal(body.states[0].update.markRateBps, 725);
+});
+
+test("GET /api/oracle/term-apy-curve returns indicative APY points and summary", async () => {
+  const stores = await tempStorePaths();
+  await replaceManagedTerms(
+    [
+      {
+        termId: "TERM-7D-001",
+        sequence: 1,
+        durationDays: 7,
+        baseRateBps: 725,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-08T00:00:00.000Z",
+        maturityAt: "2026-04-15T00:00:00.000Z",
+        createdAt: "2026-04-08T00:00:00.000Z",
+        source: "scheduler",
+      },
+    ],
+    stores.termStore
+  );
+  await writeSnapshot(
+    {
+      ...snapshot(),
+      priceUsd: 1.01,
+    },
+    stores.snapshotStore
+  );
+  await appendMarketOracleState(
+    {
+      computedAt: "2026-04-08T00:00:00.000Z",
+      etfId: "liyield-core",
+      termId: "TERM-7D-001",
+      baseRateBps: 725,
+      baseRateSource: "weighted-selected-apy7d",
+      collateralPriceUsd: 1.01,
+      collateralPriceUsdAtomic: "1010000000000000000",
+      markRateBps: 725,
+      markRateSource: "weighted-selected-apy7d",
+      collateralPriceSource: "index-price",
+    },
+    [],
+    stores.oracleReportStore
+  );
+
+  const res = await createApp(stores).request("/api/oracle/term-apy-curve?termId=TERM-7D-001");
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as {
+    termId: string;
+    latestPoint: { markRateBps: number; indicativeApy: number; annualizedRate: number } | null;
+    summary: {
+      pointCount: number;
+      latestIndicativeApy: number | null;
+      latestAnnualizedRate: number | null;
+      settlementStatus: string;
+    };
+    points: Array<{ indicativeApy: number; annualizedRate: number }>;
+  };
+  assert.equal(body.termId, "TERM-7D-001");
+  assert.equal(body.points[0]?.indicativeApy, 7.25);
+  assert.equal(body.points[0]?.annualizedRate, 7.25);
+  assert.equal(body.latestPoint?.markRateBps, 725);
+  assert.equal(body.summary.pointCount, 2);
+  assert.equal(body.summary.latestIndicativeApy, 7.25);
+  assert.equal(body.summary.latestAnnualizedRate, 7.25);
+  assert.equal(body.summary.settlementStatus, "untracked");
+});
+
+test("GET /api/oracle/term-status returns latest market point and settlement summary", async () => {
+  const stores = await tempStorePaths();
+  await replaceManagedTerms(
+    [
+      {
+        termId: "TERM-7D-001",
+        sequence: 1,
+        durationDays: 7,
+        baseRateBps: 740,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-08T00:00:00.000Z",
+        maturityAt: "2026-04-15T00:00:00.000Z",
+        createdAt: "2026-04-08T00:00:00.000Z",
+        source: "scheduler",
+      },
+    ],
+    stores.termStore
+  );
+  await writeSnapshot(
+    {
+      ...snapshot(),
+      priceUsd: 1.02,
+    },
+    stores.snapshotStore
+  );
+  await appendMarketOracleState(
+    {
+      computedAt: "2026-04-08T12:00:00.000Z",
+      etfId: "liyield-core",
+      termId: "TERM-7D-001",
+      baseRateBps: 740,
+      baseRateSource: "weighted-selected-apy7d",
+      collateralPriceUsd: 1.02,
+      collateralPriceUsdAtomic: "1020000000000000000",
+      markRateBps: 740,
+      markRateSource: "weighted-selected-apy7d",
+      collateralPriceSource: "index-price",
+    },
+    [],
+    stores.oracleReportStore
+  );
+
+  const res = await createApp(stores).request("/api/oracle/term-status?termId=TERM-7D-001");
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as {
+    termId: string;
+    term: { termId: string; status: string } | null;
+    latestPoint: { indicativeApy: number; annualizedRate: number; collateralPriceUsd: number } | null;
+    summary: {
+      settlementStatus: string;
+      latestIndicativeApy: number | null;
+      latestAnnualizedRate: number | null;
+      pointCount: number;
+    };
+    settlement: null;
+  };
+  assert.equal(body.termId, "TERM-7D-001");
+  assert.equal(body.term?.termId, "TERM-7D-001");
+  assert.equal(body.term?.status, "active");
+  assert.equal(body.latestPoint?.indicativeApy, 7.4);
+  assert.equal(body.latestPoint?.annualizedRate, 7.4);
+  assert.equal(body.latestPoint?.collateralPriceUsd, 1.02);
+  assert.equal(body.summary.settlementStatus, "untracked");
+  assert.equal(body.summary.latestIndicativeApy, 7.4);
+  assert.equal(body.summary.latestAnnualizedRate, 7.4);
+  assert.equal(body.summary.pointCount, 2);
+  assert.equal(body.settlement, null);
+});
+
+test("POST /api/oracle/auto-settlement runs the automatic matured-term settlement flow", async () => {
+  const res = await createApp({
+    oracleAutoSettlementRunner: async () => ({
+      results: [{ termId: "TERM-7D-001", action: "settled", realizedRateBps: 550, reportId: "settlement:demo" }],
+    }),
+  }).request("/api/oracle/auto-settlement", {
+    method: "POST",
+    body: JSON.stringify({ publish: true }),
+  });
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { results: Array<{ termId: string; action: string; realizedRateBps: number }> };
+  assert.equal(body.results[0]?.termId, "TERM-7D-001");
+  assert.equal(body.results[0]?.action, "settled");
+  assert.equal(body.results[0]?.realizedRateBps, 550);
 });
 
 test("POST /api/oracle/settlement-from-valuations derives settlement from stored valuation history", async () => {
@@ -369,6 +571,8 @@ test("POST /api/oracle/settlement-from-valuations derives settlement from stored
         report: {
           termId,
           realizedRateBps: 750,
+          termRateBps: 750,
+          annualizationDurationDays: null,
           startValue: "1000",
           endValue: "1075",
           netFlows: input.netFlows ?? "0",
@@ -381,6 +585,8 @@ test("POST /api/oracle/settlement-from-valuations derives settlement from stored
           report: {
             termId,
             realizedRateBps: 750,
+            termRateBps: 750,
+            annualizationDurationDays: null,
             startValue: "1000",
             endValue: "1075",
             netFlows: input.netFlows ?? "0",
@@ -469,10 +675,11 @@ test("term endpoints expose lifecycle state and manual ensure", async () => {
 
   assert.equal(tradingRes.status, 200);
   const tradingBody = (await tradingRes.json()) as {
-    activeTerm: { termId: string; termIdHex: `0x${string}` };
+    activeTerm: { termId: string; termName?: string; termIdHex: `0x${string}` };
     upcomingTerm: null;
   };
   assert.equal(tradingBody.activeTerm.termId, "TERM-7D-001");
+  assert.equal(tradingBody.activeTerm.termName, "term-20260418");
   assert.equal(
     tradingBody.activeTerm.termIdHex,
     "0x4916b27876bd7d3e26d8b9e33b36f95689179057cd1bacb84952f24f9f3ca95f"

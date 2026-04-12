@@ -87,6 +87,23 @@ function targetFromDiscoveryVault(vault: Awaited<ReturnType<typeof fetchEarnVaul
   };
 }
 
+function isDiscoveryVaultEligible(vault: Awaited<ReturnType<typeof fetchEarnVaults>>[number]): boolean {
+  const currentApy = vault.analytics.apyTotal ?? 0;
+  const recentApy7d = vault.analytics.apy7d ?? currentApy;
+  const priceUsd = vault.lpTokenPriceUsd;
+
+  if (serverConfig.dynamicUniverseRequirePositiveCurrentApy && currentApy <= 0) {
+    return false;
+  }
+  if (!Number.isFinite(recentApy7d) || recentApy7d < 0 || recentApy7d > serverConfig.dynamicUniverseMaxRecentApy7d) {
+    return false;
+  }
+  if (priceUsd !== null && (!Number.isFinite(priceUsd) || priceUsd <= 0 || priceUsd > serverConfig.dynamicUniverseMaxPriceUsd)) {
+    return false;
+  }
+  return true;
+}
+
 export function targetFromWeightedVault(vault: WeightedVault): EarnTargetConfig {
   const target: EarnTargetConfig = {
     id: vault.targetId,
@@ -131,6 +148,7 @@ export async function resolveDynamicUniverseFromEarn(
   for (const vault of results.flat()) {
     if (strategy.dynamicUniverse.transactionalOnly && !vault.isTransactional) continue;
     if (strategy.dynamicUniverse.redeemableOnly && !vault.isRedeemable) continue;
+    if (!isDiscoveryVaultEligible(vault)) continue;
     const normalized = targetFromDiscoveryVault(vault);
     if (!normalized) continue;
     deduped.set(normalized.id, normalized);

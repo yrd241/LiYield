@@ -178,10 +178,24 @@ export const yieldSwapMarketAbi = [
   },
   {
     type: "function",
+    name: "collateralPriceUsd",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
     name: "depositCollateral",
     stateMutability: "nonpayable",
     inputs: [{ name: "amount", type: "uint256" }],
     outputs: [],
+  },
+  {
+    type: "function",
+    name: "depositLiquidity",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "assets", type: "uint256" }],
+    outputs: [{ name: "shares", type: "uint256" }],
   },
   {
     type: "function",
@@ -199,10 +213,62 @@ export const yieldSwapMarketAbi = [
   },
   {
     type: "function",
+    name: "insuranceFundBalance",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "openPositionFeeBps",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "initialMarginBps",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "maintenanceMarginBps",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "liquidatePosition",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "positionId", type: "uint256" },
+      { name: "closeNotional", type: "uint256" },
+    ],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "liquidityShares",
+    stateMutability: "view",
+    inputs: [{ name: "user", type: "address" }],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
     name: "lockedCollateral",
     stateMutability: "view",
     inputs: [{ name: "user", type: "address" }],
     outputs: [{ name: "amount", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "lpLiquidityAssets",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
   },
   {
     type: "function",
@@ -270,6 +336,13 @@ export const yieldSwapMarketAbi = [
   },
   {
     type: "function",
+    name: "settlementLiquidity",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
     name: "termMarkets",
     stateMutability: "view",
     inputs: [{ name: "termId", type: "bytes32" }],
@@ -282,7 +355,32 @@ export const yieldSwapMarketAbi = [
       { name: "shortOpenInterest", type: "uint256" },
       { name: "isConfigured", type: "bool" },
       { name: "hasMarkRate", type: "bool" },
+      { name: "durationSeconds", type: "uint256" },
     ],
+  },
+  {
+    type: "function",
+    name: "totalLiquidityShares",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "updateCollateralPriceUsd",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "collateralPriceUsd_", type: "uint256" }],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "updateMarkRate",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "termId", type: "bytes32" },
+      { name: "markRateBps", type: "uint256" },
+    ],
+    outputs: [],
   },
   {
     type: "function",
@@ -290,6 +388,13 @@ export const yieldSwapMarketAbi = [
     stateMutability: "nonpayable",
     inputs: [{ name: "amount", type: "uint256" }],
     outputs: [],
+  },
+  {
+    type: "function",
+    name: "withdrawLiquidity",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "shares", type: "uint256" }],
+    outputs: [{ name: "assets", type: "uint256" }],
   },
 ] as const;
 

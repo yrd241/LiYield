@@ -11,6 +11,7 @@ import type {
 import { fetchEarnVault, mergeEarnVaultData } from "./earn.js";
 import { getEtfConfig, getStrategyConfig, resolveCandidateTargets } from "./etfRegistry.js";
 import { fetchLifiToken } from "./lifi.js";
+import { hydrateSnapshotWithLiveNav } from "./nav.js";
 import { buildStrategySummary, computeEqualWeights, rankTargetsByApy7d, selectTargets } from "./strategyEngine.js";
 import { fetchVaultNavOnchain } from "./vaultNav.js";
 
@@ -165,7 +166,7 @@ export async function buildIndexSnapshot(
     vaultNav != null ? vaultNav.navUsd : null
   );
 
-  return {
+  const snapshot = {
     computedAt: now.toISOString(),
     mode,
     etf: {
@@ -181,6 +182,12 @@ export async function buildIndexSnapshot(
     vaults,
     navSource: vaultNav != null ? "onchain" : "fallback",
   };
+
+  try {
+    return await hydrateSnapshotWithLiveNav(snapshot);
+  } catch {
+    return snapshot;
+  }
 }
 
 export async function buildTargetCatalog(cacheTtlMs: number, etfId = defaultEtfId): Promise<WeightedVault[]> {

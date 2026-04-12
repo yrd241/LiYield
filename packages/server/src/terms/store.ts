@@ -4,6 +4,7 @@ export type TermStoreOptions = SqliteStoreOptions;
 
 export type ManagedTermRecord = {
   termId: string;
+  termName?: string;
   sequence: number;
   durationDays: number;
   baseRateBps: number;

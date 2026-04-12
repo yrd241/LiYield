@@ -6,9 +6,20 @@ import test from "node:test";
 
 import { serverConfig } from "../config.js";
 import { getTargetById } from "../services/etfRegistry.js";
-import { appendValuationReport } from "./reportStore.js";
+import {
+  appendMarketOracleState,
+  appendTermValuationSnapshot,
+  appendValuationReport,
+  readTermSettlementBasis,
+} from "./reportStore.js";
 import { buildValuationReport } from "./reporter.js";
-import { buildLifiPortfolioValuationReport, runOracleSettlementCycle } from "./service.js";
+import {
+  buildLifiPortfolioValuationReport,
+  buildTermApyCurve,
+  buildTermStatus,
+  runAutoSettlementForMaturedTerms,
+  runOracleSettlementCycle,
+} from "./service.js";
 import { replaceManagedTerms } from "../terms/store.js";
 
 async function reportStoreOptions() {
@@ -157,14 +168,16 @@ test("runOracleSettlementCycle derives settlement from stored valuation reports"
     {
       reportStore,
       publisher: async (report) => {
-        assert.equal(report.realizedRateBps, 666);
+        assert.equal(report.termRateBps, 666);
+        assert.equal(report.realizedRateBps, 34727);
         return { txHash: "0xsettled" };
       },
     }
   );
 
   assert.equal(result.report.termId, "TERM-7D-001");
-  assert.equal(result.report.realizedRateBps, 666);
+  assert.equal(result.report.termRateBps, 666);
+  assert.equal(result.report.realizedRateBps, 34727);
   assert.equal(result.published?.status, "published");
   assert.equal(result.published?.txHash, "0xsettled");
   assert.equal(result.stored.report.termId, "TERM-7D-001");
@@ -225,6 +238,341 @@ test("runOracleSettlementCycle resolves the default settlement term from term re
   );
 
   assert.equal(result.report.termId, "TERM-7D-001");
-  assert.equal(result.report.realizedRateBps, 500);
+  assert.equal(result.report.termRateBps, 500);
+  assert.equal(result.report.realizedRateBps, 26071);
   assert.equal(result.stored.report.termId, "TERM-7D-001");
+});
+
+test("runOracleSettlementCycle resolves start/end anchors from tracked term valuation history", async () => {
+  const reportStore = await reportStoreOptions();
+  const termStore = await termStoreOptions();
+  await replaceManagedTerms(
+    [
+      {
+        termId: "TERM-7D-001",
+        sequence: 1,
+        durationDays: 7,
+        baseRateBps: 500,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-01T00:00:00.000Z",
+        maturityAt: "2026-04-08T00:00:00.000Z",
+        createdAt: "2026-04-01T00:00:00.000Z",
+        source: "scheduler",
+      },
+    ],
+    termStore
+  );
+
+  const start = await appendValuationReport(
+    buildValuationReport([{ positionId: "1", targetId: "morpho", value: "1000" }], new Date("2026-04-01T00:00:00.000Z")),
+    [],
+    reportStore
+  );
+  const end = await appendValuationReport(
+    buildValuationReport([{ positionId: "1", targetId: "morpho", value: "1100" }], new Date("2026-04-08T00:00:00.000Z")),
+    [],
+    reportStore
+  );
+  await appendTermValuationSnapshot(
+    {
+      termId: "TERM-7D-001",
+      startsAt: "2026-04-01T00:00:00.000Z",
+      maturityAt: "2026-04-08T00:00:00.000Z",
+    },
+    start,
+    reportStore
+  );
+  await appendTermValuationSnapshot(
+    {
+      termId: "TERM-7D-001",
+      startsAt: "2026-04-01T00:00:00.000Z",
+      maturityAt: "2026-04-08T00:00:00.000Z",
+    },
+    end,
+    reportStore
+  );
+
+  const result = await runOracleSettlementCycle(
+    {
+      termId: "TERM-7D-001",
+    },
+    {
+      reportStore,
+      termStore,
+    }
+  );
+  const basis = await readTermSettlementBasis("TERM-7D-001", reportStore);
+
+  assert.equal(result.report.termRateBps, 1000);
+  assert.equal(result.report.realizedRateBps, 52142);
+  assert.equal(result.report.startValue, "1000");
+  assert.equal(result.report.endValue, "1100");
+  assert.equal(basis?.startReportId, start.reportId);
+  assert.equal(basis?.endReportId, end.reportId);
+  assert.equal(basis?.settlementReportId, result.stored.reportId);
+});
+
+test("buildTermApyCurve returns indicative APY points plus final realized settlement when available", async () => {
+  const reportStore = await reportStoreOptions();
+  const termStore = await termStoreOptions();
+  await replaceManagedTerms(
+    [
+      {
+        termId: "TERM-7D-001",
+        sequence: 1,
+        durationDays: 7,
+        baseRateBps: 500,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-01T00:00:00.000Z",
+        maturityAt: "2026-04-08T00:00:00.000Z",
+        createdAt: "2026-04-01T00:00:00.000Z",
+        source: "scheduler",
+      },
+    ],
+    termStore
+  );
+  await appendMarketOracleState(
+    {
+      computedAt: "2026-04-01T00:00:00.000Z",
+      etfId: "liyield-core",
+      termId: "TERM-7D-001",
+      baseRateBps: 700,
+      baseRateSource: "weighted-selected-apy7d",
+      collateralPriceUsd: 1,
+      collateralPriceUsdAtomic: "1000000000000000000",
+      markRateBps: 700,
+      markRateSource: "weighted-selected-apy7d",
+      collateralPriceSource: "index-price",
+    },
+    [],
+    reportStore
+  );
+  await appendMarketOracleState(
+    {
+      computedAt: "2026-04-02T00:00:00.000Z",
+      etfId: "liyield-core",
+      termId: "TERM-7D-001",
+      baseRateBps: 720,
+      baseRateSource: "weighted-selected-apy7d",
+      collateralPriceUsd: 1.01,
+      collateralPriceUsdAtomic: "1010000000000000000",
+      markRateBps: 720,
+      markRateSource: "weighted-selected-apy7d",
+      collateralPriceSource: "index-price",
+    },
+    [],
+    reportStore
+  );
+  const start = await appendValuationReport(
+    buildValuationReport([{ positionId: "1", targetId: "morpho", value: "1000" }], new Date("2026-04-01T00:00:00.000Z")),
+    [],
+    reportStore
+  );
+  const end = await appendValuationReport(
+    buildValuationReport([{ positionId: "1", targetId: "morpho", value: "1050" }], new Date("2026-04-08T00:00:00.000Z")),
+    [],
+    reportStore
+  );
+  await appendTermValuationSnapshot(
+    {
+      termId: "TERM-7D-001",
+      startsAt: "2026-04-01T00:00:00.000Z",
+      maturityAt: "2026-04-08T00:00:00.000Z",
+    },
+    start,
+    reportStore
+  );
+  await appendTermValuationSnapshot(
+    {
+      termId: "TERM-7D-001",
+      startsAt: "2026-04-01T00:00:00.000Z",
+      maturityAt: "2026-04-08T00:00:00.000Z",
+    },
+    end,
+    reportStore
+  );
+  await runOracleSettlementCycle(
+    { termId: "TERM-7D-001" },
+    { reportStore, termStore }
+  );
+  const curve = await buildTermApyCurve("TERM-7D-001", { reportStore });
+
+  assert.equal(curve.points.length, 2);
+  assert.equal(curve.points[0]?.indicativeApy, 7);
+  assert.equal(curve.points[0]?.annualizedRate, 7);
+  assert.equal(curve.points[1]?.indicativeApy, 7.2);
+  assert.equal(curve.points[1]?.annualizedRate, 7.2);
+  assert.equal(curve.latestPoint?.markRateBps, 720);
+  assert.equal(curve.summary.pointCount, 2);
+  assert.equal(curve.summary.latestAnnualizedRate, 7.2);
+  assert.equal(curve.summary.settlementStatus, "settled");
+  assert.equal(curve.summary.realizedRateBps, 26071);
+  assert.equal(curve.summary.realizedApy, 260.71);
+  assert.equal(curve.summary.realizedAnnualizedRate, 260.71);
+  assert.equal(curve.settlement?.realizedRateBps, 26071);
+  assert.equal(curve.settlement?.realizedApy, 260.71);
+  assert.equal(curve.settlement?.annualizedRate, 260.71);
+});
+
+test("buildTermStatus returns managed term status with latest APY point", async () => {
+  const reportStore = await reportStoreOptions();
+  const termStore = await termStoreOptions();
+  await replaceManagedTerms(
+    [
+      {
+        termId: "TERM-7D-001",
+        sequence: 1,
+        durationDays: 7,
+        baseRateBps: 500,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-08T00:00:00.000Z",
+        maturityAt: "2026-04-15T00:00:00.000Z",
+        createdAt: "2026-04-08T00:00:00.000Z",
+        source: "scheduler",
+      },
+    ],
+    termStore
+  );
+  await appendMarketOracleState(
+    {
+      computedAt: "2026-04-08T12:00:00.000Z",
+      etfId: "liyield-core",
+      termId: "TERM-7D-001",
+      baseRateBps: 735,
+      baseRateSource: "weighted-selected-apy7d",
+      collateralPriceUsd: 1.03,
+      collateralPriceUsdAtomic: "1030000000000000000",
+      markRateBps: 735,
+      markRateSource: "weighted-selected-apy7d",
+      collateralPriceSource: "index-price",
+    },
+    [],
+    reportStore
+  );
+
+  const status = await buildTermStatus("TERM-7D-001", {
+    reportStore,
+    termStore,
+    now: () => new Date("2026-04-10T00:00:00.000Z"),
+  });
+
+  assert.equal(status.termId, "TERM-7D-001");
+  assert.equal(status.term?.termId, "TERM-7D-001");
+  assert.equal(status.term?.status, "active");
+  assert.equal(status.latestPoint?.indicativeApy, 7.35);
+  assert.equal(status.latestPoint?.annualizedRate, 7.35);
+  assert.equal(status.summary.pointCount, 1);
+  assert.equal(status.summary.latestCollateralPriceUsd, 1.03);
+  assert.equal(status.summary.latestAnnualizedRate, 7.35);
+  assert.equal(status.summary.settlementStatus, "untracked");
+  assert.equal(status.settlement, null);
+});
+
+test("buildTermApyCurve appends a live point newer than stored history", async () => {
+  const reportStore = await reportStoreOptions();
+  await appendMarketOracleState(
+    {
+      computedAt: "2026-04-08T12:00:00.000Z",
+      etfId: "liyield-core",
+      termId: "TERM-7D-001",
+      baseRateBps: 735,
+      baseRateSource: "weighted-selected-apy7d",
+      collateralPriceUsd: 1.03,
+      collateralPriceUsdAtomic: "1030000000000000000",
+      markRateBps: 735,
+      markRateSource: "weighted-selected-apy7d",
+      collateralPriceSource: "index-price",
+    },
+    [],
+    reportStore
+  );
+
+  const curve = await buildTermApyCurve("TERM-7D-001", {
+    reportStore,
+    latestPoint: {
+      computedAt: "2026-04-08T12:05:00.000Z",
+      markRateBps: 742,
+      indicativeApy: 7.42,
+      annualizedRate: 7.42,
+      collateralPriceUsd: 1.031,
+    },
+  });
+
+  assert.equal(curve.points.length, 2);
+  assert.equal(curve.points[1]?.markRateBps, 742);
+  assert.equal(curve.latestPoint?.markRateBps, 742);
+  assert.equal(curve.summary.latestCollateralPriceUsd, 1.031);
+});
+
+test("runAutoSettlementForMaturedTerms freezes end anchor and settles matured terms once", async () => {
+  const reportStore = await reportStoreOptions();
+  const termStore = await termStoreOptions();
+  await replaceManagedTerms(
+    [
+      {
+        termId: "TERM-7D-001",
+        sequence: 1,
+        durationDays: 7,
+        baseRateBps: 500,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-01T00:00:00.000Z",
+        maturityAt: "2026-04-08T00:00:00.000Z",
+        createdAt: "2026-04-01T00:00:00.000Z",
+        source: "scheduler",
+      },
+    ],
+    termStore
+  );
+  const start = await appendValuationReport(
+    buildValuationReport([{ positionId: "1", targetId: "morpho", value: "1000" }], new Date("2026-04-01T00:00:00.000Z")),
+    [],
+    reportStore
+  );
+  const end = await appendValuationReport(
+    buildValuationReport([{ positionId: "1", targetId: "morpho", value: "1100" }], new Date("2026-04-07T00:00:00.000Z")),
+    [],
+    reportStore
+  );
+  await appendTermValuationSnapshot(
+    {
+      termId: "TERM-7D-001",
+      startsAt: "2026-04-01T00:00:00.000Z",
+      maturityAt: "2026-04-08T00:00:00.000Z",
+    },
+    start,
+    reportStore
+  );
+  await appendTermValuationSnapshot(
+    {
+      termId: "TERM-7D-001",
+      startsAt: "2026-04-01T00:00:00.000Z",
+      maturityAt: "2026-04-08T00:00:00.000Z",
+    },
+    end,
+    reportStore
+  );
+
+  const first = await runAutoSettlementForMaturedTerms(
+    { publish: false },
+    {
+      now: () => new Date("2026-04-10T00:00:00.000Z"),
+      reportStore,
+      termStore,
+    }
+  );
+  const second = await runAutoSettlementForMaturedTerms(
+    { publish: false },
+    {
+      now: () => new Date("2026-04-10T00:00:00.000Z"),
+      reportStore,
+      termStore,
+    }
+  );
+  const basis = await readTermSettlementBasis("TERM-7D-001", reportStore);
+
+  assert.equal(first.results[0]?.action, "settled");
+  assert.equal(first.results[0]?.realizedRateBps, 52142);
+  assert.equal(second.results[0]?.action, "skipped");
+  assert.equal(second.results[0]?.reason, "already settled");
+  assert.equal(basis?.endReportId, end.reportId);
 });

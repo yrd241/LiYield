@@ -176,8 +176,8 @@ test("scenario: contracts, keeper, and oracle link together through on-chain ada
   assert.equal(summary.positionReportedValueAfterOracle, "1080000000000000000000");
   assert.deepEqual(summary.positionReportedValuesAfterOracle, ["1080000000000000000000"]);
   assert.equal(summary.targetDeployedValueAfterOracle, "1080000000000000000000");
-  assert.equal(summary.settlementRateBps, 800);
-  assert.equal(summary.onchainSettlementRateBps, 800);
+  assert.equal(summary.settlementRateBps, 41714);
+  assert.equal(summary.onchainSettlementRateBps, 41714);
   assert.equal(summary.onchainSettlementPublished, true);
   assert.match(summary.startReportId, /^valuation:/);
   assert.match(summary.endReportId, /^valuation:/);
@@ -211,8 +211,8 @@ test("scenario: target-level oracle publish updates aggregate target value while
   assert.equal(summary.positionReportedValueAfterOracle, "1000000000000000000000");
   assert.deepEqual(summary.positionReportedValuesAfterOracle, ["1000000000000000000000"]);
   assert.equal(summary.targetDeployedValueAfterOracle, "1040000000000000000000");
-  assert.equal(summary.settlementRateBps, 400);
-  assert.equal(summary.onchainSettlementRateBps, 400);
+  assert.equal(summary.settlementRateBps, 20857);
+  assert.equal(summary.onchainSettlementRateBps, 20857);
 });
 
 test("scenario: multi-position oracle valuation distributes target value proportionally across on-chain positions", { timeout: 60_000, concurrency: false }, async () => {
@@ -227,6 +227,6 @@ test("scenario: multi-position oracle valuation distributes target value proport
   assert.deepEqual(summary.positionIds, ["1", "2"]);
   assert.deepEqual(summary.positionReportedValuesAfterOracle, ["480000000000000000000", "720000000000000000000"]);
   assert.equal(summary.targetDeployedValueAfterOracle, "1200000000000000000000");
-  assert.equal(summary.settlementRateBps, 2000);
-  assert.equal(summary.onchainSettlementRateBps, 2000);
+  assert.equal(summary.settlementRateBps, 104285);
+  assert.equal(summary.onchainSettlementRateBps, 104285);
 });

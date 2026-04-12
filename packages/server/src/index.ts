@@ -13,7 +13,7 @@ import {
   updateCollateralPriceUsdOnchain,
   updateMarketMarkRateOnchain,
 } from "./oracle/onchain.js";
-import { runOracleValuationCycle, startOracleScheduler } from "./oracle/service.js";
+import { runAutoSettlementForMaturedTerms, runOracleValuationCycle, startOracleScheduler } from "./oracle/service.js";
 import { startEarnSnapshotScheduler } from "./services/earnSnapshot.js";
 import { listEtfs } from "./services/etfRegistry.js";
 import { startAutoRefreshScheduler } from "./services/refresh.js";
@@ -80,6 +80,13 @@ startOracleScheduler(async () => {
       }
     );
   }
+  const autoSettlement = await runAutoSettlementForMaturedTerms({
+    publish: serverConfig.oracleAutoPublishEnabled,
+  });
+  const settled = autoSettlement.results.filter((result) => result.action === "settled");
+  if (settled.length > 0) {
+    console.info(`Oracle auto-settlement completed for ${settled.length} matured term(s)`);
+  }
 });
 startMarketOracleScheduler(async () => {
   for (const etf of listEtfs()) {
@@ -90,6 +97,7 @@ startMarketOracleScheduler(async () => {
       },
       {
         publisher: {
+          configureTerm: configureManagedTermOnchain,
           updateMarkRate: updateMarketMarkRateOnchain,
           updateCollateralPriceUsd: updateCollateralPriceUsdOnchain,
         },

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  annualizeRateBps,
+  annualizedRateBpsFromApyPercent,
   buildSettlementReport,
   buildValuationReport,
   collectValuationReport,
@@ -73,18 +75,32 @@ test("computeRealizedRateBps subtracts net flows and clamps losses by default", 
   assert.equal(computeRealizedRateBps({ startValue: "1000", endValue: "900", clampNegativeToZero: false }), -1000);
 });
 
+test("annualizeRateBps converts a term return into a term-consistent annualized APR", () => {
+  assert.equal(annualizeRateBps(500, 7 * 24 * 60 * 60 * 1000), 26071);
+  assert.equal(annualizeRateBps(-250, 7 * 24 * 60 * 60 * 1000), -13035);
+});
+
+test("annualizedRateBpsFromApyPercent converts trailing annualized APY into a term-consistent APR", () => {
+  assert.equal(annualizedRateBpsFromApyPercent(6.8, 7 * 24 * 60 * 60 * 1000), 658);
+  assert.equal(annualizedRateBpsFromApyPercent(7.2, 7 * 24 * 60 * 60 * 1000), 696);
+});
+
 test("publishSettlementReport publishes realized rate through configured publisher", async () => {
   const report = buildSettlementReport("TERM-7D-001", {
     startValue: "1000",
     endValue: "1080",
     netFlows: "0",
+    termStartsAt: "2026-04-01T00:00:00.000Z",
+    termMaturityAt: "2026-04-08T00:00:00.000Z",
   });
   const result = await publishSettlementReport(report, async (input) => {
-    assert.equal(input.realizedRateBps, 800);
+    assert.equal(input.realizedRateBps, 41714);
     return { txHash: "0xsettlement" };
   });
 
-  assert.equal(report.realizedRateBps, 800);
+  assert.equal(report.termRateBps, 800);
+  assert.equal(report.realizedRateBps, 41714);
+  assert.equal(report.annualizationDurationDays, 7);
   assert.equal(result.kind, "settlement");
   assert.equal(result.status, "published");
   assert.equal(result.txHash, "0xsettlement");

@@ -234,6 +234,30 @@ export function vaultAssetAddress(): Promise<Address> {
   }) as Promise<Address>;
 }
 
+export async function readVaultAssetDecimals(): Promise<number> {
+  return (await publicClient(vaultChainId()).readContract({
+    address: await vaultAssetAddress(),
+    abi: erc20Abi,
+    functionName: "decimals",
+  })) as number;
+}
+
+export async function readVaultShareDecimals(): Promise<number> {
+  return (await publicClient(vaultChainId()).readContract({
+    address: vaultAddress(),
+    abi: erc20Abi,
+    functionName: "decimals",
+  })) as number;
+}
+
+export async function readVaultTotalShares(): Promise<bigint> {
+  return (await publicClient(vaultChainId()).readContract({
+    address: vaultAddress(),
+    abi: erc20Abi,
+    functionName: "totalSupply",
+  })) as bigint;
+}
+
 export function publicClient(chainId: number) {
   const cached = publicClients.get(chainId);
   if (cached) return cached;

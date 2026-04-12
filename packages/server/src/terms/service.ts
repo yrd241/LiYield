@@ -34,8 +34,22 @@ export type EnsureTermLifecycleDeps = {
   forceCreateNext?: boolean;
 };
 
-function addDays(input: Date, days: number): Date {
-  return new Date(input.getTime() + days * 24 * 60 * 60 * 1000);
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WEEKLY_TERM_ANCHOR_MS = Date.UTC(1970, 0, 5, 8, 0, 0, 0);
+
+function cycleDurationMs(durationDays: number): number {
+  return durationDays * DAY_MS;
+}
+
+function cycleStartAt(now: Date, durationDays: number): Date {
+  const durationMs = cycleDurationMs(durationDays);
+  const offsetMs = now.getTime() - WEEKLY_TERM_ANCHOR_MS;
+  const cyclesSinceAnchor = Math.floor(offsetMs / durationMs);
+  return new Date(WEEKLY_TERM_ANCHOR_MS + cyclesSinceAnchor * durationMs);
+}
+
+function cycleMaturityAt(startsAt: Date, durationDays: number): Date {
+  return new Date(startsAt.getTime() + cycleDurationMs(durationDays));
 }
 
 function deriveStatus(record: ManagedTermRecord, now: Date): ManagedTermStatus {
@@ -49,7 +63,7 @@ function deriveStatus(record: ManagedTermRecord, now: Date): ManagedTermStatus {
 
 function withStatus(record: ManagedTermRecord, now: Date): ManagedTerm {
   return {
-    ...record,
+    ...normalizeRecord(record),
     status: deriveStatus(record, now),
   };
 }
@@ -62,6 +76,24 @@ function parseSequence(termId: string): number | null {
 
 function termLabel(durationDays: number, sequence: number): string {
   return `TERM-${durationDays}D-${String(sequence).padStart(3, "0")}`;
+}
+
+function termName(maturityAt: string): string {
+  const date = new Date(maturityAt);
+  if (Number.isNaN(date.getTime())) {
+    return "term-unknown";
+  }
+  const yyyy = String(date.getUTCFullYear());
+  const mm = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(date.getUTCDate()).padStart(2, "0");
+  return `term-${yyyy}${mm}${dd}`;
+}
+
+function normalizeRecord(record: ManagedTermRecord): ManagedTermRecord {
+  return {
+    ...record,
+    termName: termName(record.maturityAt),
+  };
 }
 
 function safeLoadDeployment(loader?: () => KeeperDeployment): KeeperDeployment | undefined {
@@ -92,14 +124,17 @@ function bootstrapInitialTerm(
 ): ManagedTermRecord {
   const termId = deployment?.termLabel || termLabel(durationDays, 1);
   const sequence = parseSequence(termId) ?? 1;
+  const startsAt = cycleStartAt(now, durationDays);
+  const maturityAt = cycleMaturityAt(startsAt, durationDays).toISOString();
   return {
     termId,
+    termName: termName(maturityAt),
     sequence,
     durationDays,
     baseRateBps,
     rateScalarBps,
-    startsAt: now.toISOString(),
-    maturityAt: addDays(now, durationDays).toISOString(),
+    startsAt: startsAt.toISOString(),
+    maturityAt,
     createdAt: now.toISOString(),
     source: deployment?.termLabel ? "bootstrap" : "scheduler",
   };
@@ -115,14 +150,16 @@ function buildNextTerm(
   deployment?: KeeperDeployment
 ): ManagedTermRecord {
   const sequence = nextSequence(records, deployment);
+  const maturityAt = cycleMaturityAt(anchorStartAt, durationDays).toISOString();
   return {
     termId: termLabel(durationDays, sequence),
+    termName: termName(maturityAt),
     sequence,
     durationDays,
     baseRateBps,
     rateScalarBps,
     startsAt: anchorStartAt.toISOString(),
-    maturityAt: addDays(anchorStartAt, durationDays).toISOString(),
+    maturityAt,
     createdAt: now.toISOString(),
     source: "scheduler",
   };
@@ -220,7 +257,7 @@ export async function ensureTermLifecycle(deps: EnsureTermLifecycleDeps = {}): P
 
   if (autoConfigureOnchain && deps.onchainConfigurer) {
     for (const term of terms) {
-      if (term.status !== "active" || term.configuredOnchainAt) {
+      if ((term.status !== "active" && term.status !== "upcoming") || term.configuredOnchainAt) {
         continue;
       }
 
