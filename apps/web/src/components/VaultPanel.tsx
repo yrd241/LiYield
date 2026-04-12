@@ -8,17 +8,18 @@ import {
   useAccount,
   useChainId,
   useConfig,
+  useReadContract,
   useReadContracts,
   useSendTransaction,
   useSwitchChain,
   useWaitForTransactionReceipt,
   useWriteContract,
 } from "wagmi";
-import { waitForTransactionReceipt } from "wagmi/actions";
-import { encodeFunctionData, formatUnits, maxUint256, parseUnits, zeroAddress } from "viem";
+import { readContract, waitForTransactionReceipt } from "wagmi/actions";
+import { encodeFunctionData, formatUnits, getAddress, maxUint256, parseUnits, zeroAddress } from "viem";
 import type { Address } from "viem";
 
-import { contracts, hasDemoDeployment, liYieldVaultAbi, mockErc20Abi, VAULT_BASE_ADDRESS, hasBaseDeployment } from "../lib/contracts";
+import { contracts, hasDemoDeployment, liYieldVaultAbi, VAULT_BASE_ADDRESS, hasBaseDeployment } from "../lib/contracts";
 import {
   ASSET_DECIMALS,
   BASE_CHAIN_ID,
@@ -30,7 +31,15 @@ import {
 
 const ZERO = BigInt(0);
 const LIFI_API = "https://li.quest/v1";
-const LIFI_GAS_LIMIT = "300000";
+/** LiFi integrator id (fee tier / analytics). */
+const LIFI_INTEGRATOR = "liyield";
+/** Gas LiFi should reserve for `vault.deposit` on Base (destination execution). */
+const LIFI_DEST_VAULT_GAS_LIMIT = "500000";
+/**
+ * GET /quote preview `toAmountMin` can be slightly above what Stargate/LZ actually delivers on Base.
+ * `vault.deposit(assets, …)` pulls exactly `assets`; if assets > balance, the dest leg reverts (wallet still receives USDC elsewhere).
+ */
+const LIFI_USDC_DEST_BUFFER_UNITS = 200n;
 
 // Minimal ERC-20 ABI for balance + allowance + approve
 const erc20Abi = [
@@ -77,6 +86,13 @@ function formatShares(value?: bigint) {
   });
 }
 
+/** Human-readable amount for the deposit input (no trailing zeros). */
+function formatAmountForInput(amount: bigint, decimals: number): string {
+  let s = formatUnits(amount, decimals);
+  if (!s.includes(".")) return s;
+  return s.replace(/\.?0+$/, "") || "0";
+}
+
 type LifiQuote = {
   id: string;
   /** EVM: full request; Solana → EVM: base64 serialized tx in `data` only (see LI.FI docs). */
@@ -91,6 +107,8 @@ type LifiQuote = {
   };
   estimate: {
     toAmount: string;
+    /** Spender for ERC-20 approve; often differs from `transactionRequest.to`. */
+    approvalAddress?: string;
     feeCosts: Array<{ amount: string; token: { symbol: string; decimals: number } }>;
     executionDuration: number;
   };
@@ -161,6 +179,7 @@ export function VaultPanel() {
   const [lifiQuote, setLifiQuote] = useState<LifiQuote | null>(null);
   const [quotePending, setQuotePending] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [vaultActionError, setVaultActionError] = useState<string | null>(null);
 
   // Write hooks
   const { writeContractAsync, isPending: writePending, error: writeError } = useWriteContract();
@@ -194,13 +213,23 @@ export function VaultPanel() {
   );
   const isEvmChain = selectedChain?.isEvm !== false;
   const isSolana = selectedChainId === "SOL";
-  const isBase = selectedChainId === BASE_CHAIN_ID;
 
-  // EVM-only: numeric chain ID and USDC token address
-  const evmChainId = isEvmChain ? (selectedChainId as number) : undefined;
-  const usdcAddress = evmChainId !== undefined
-    ? (USDC_BY_CHAIN[evmChainId] as Address | undefined)
-    : undefined;
+  /** Always a finite number for EVM chains (avoids string/number mismatch from `<select>` values). */
+  const evmNumericChainId = (() => {
+    if (!isEvmChain || isSolana) return undefined;
+    if (typeof selectedChainId === "number" && Number.isFinite(selectedChainId)) {
+      return selectedChainId;
+    }
+    const n = Number(selectedChainId);
+    return Number.isFinite(n) ? n : undefined;
+  })();
+
+  const isBase = evmNumericChainId === BASE_CHAIN_ID;
+
+  const usdcAddress =
+    evmNumericChainId !== undefined
+      ? (USDC_BY_CHAIN[evmNumericChainId] as Address | undefined)
+      : undefined;
 
   const depositAmount = useMemo(() => {
     try {
@@ -220,6 +249,14 @@ export function VaultPanel() {
 
   const user = address ?? zeroAddress;
 
+  const lifiErc20Spender = useMemo((): Address | undefined => {
+    if (!lifiQuote) return undefined;
+    const approval = lifiQuote.estimate.approvalAddress?.trim();
+    if (approval) return approval as Address;
+    const to = lifiQuote.transactionRequest.to;
+    return to ? (to as Address) : undefined;
+  }, [lifiQuote]);
+
   // ---------- On-chain reads ----------
   // Base USDC balance + allowance to vault
   const baseReads = useReadContracts({
@@ -229,13 +266,6 @@ export function VaultPanel() {
         abi: erc20Abi,
         functionName: "balanceOf",
         args: [user],
-        chainId: BASE_CHAIN_ID,
-      },
-      {
-        address: USDC_BASE,
-        abi: erc20Abi,
-        functionName: "allowance",
-        args: [user, VAULT_BASE_ADDRESS],
         chainId: BASE_CHAIN_ID,
       },
       {
@@ -255,53 +285,73 @@ export function VaultPanel() {
     query: { enabled: isConnected && hasBaseDeployment },
   });
 
-  // Demo token allowance (local JSON-RPC at 127.0.0.1:8545 — use on-chain chainId)
-  const demoReads = useReadContracts({
+  // Source-chain USDC balance: single readContract on selected chain (multicall batch was flaky for mainnet RPC).
+  const {
+    data: crossChainUsdcBalance,
+    isPending: crossChainUsdcBalancePending,
+  } = useReadContract({
+    address: usdcAddress,
+    abi: erc20Abi,
+    functionName: "balanceOf",
+    args: address && usdcAddress ? [getAddress(address)] : undefined,
+    chainId: evmNumericChainId,
+    query: {
+      enabled:
+        isConnected &&
+        Boolean(address) &&
+        isEvmChain &&
+        !isBase &&
+        evmNumericChainId !== undefined &&
+        Boolean(usdcAddress),
+    },
+  });
+
+  const demoBalanceReads = useReadContracts({
     contracts: [
       {
         address: contracts.mockErc20.address,
-        abi: mockErc20Abi,
-        functionName: "allowance",
-        args: [user, contracts.vault.address],
+        abi: erc20Abi,
+        functionName: "balanceOf",
+        args: [user],
         chainId: localAnvilChainId ?? undefined,
       },
     ],
     query: {
-      enabled:
-        isConnected && !hasBaseDeployment && hasDemoDeployment && localAnvilChainId != null,
+      enabled: isConnected && isLocalDemo && localAnvilChainId != null,
     },
   });
 
-  // Source-chain USDC balance + LiFi allowance (EVM cross-chain only)
-  const sourceReads = useReadContracts({
-    contracts: [
-      {
-        address: usdcAddress!,
-        abi: erc20Abi,
-        functionName: "balanceOf",
-        args: [user],
-        chainId: evmChainId!,
-      },
-      {
-        address: usdcAddress!,
-        abi: erc20Abi,
-        functionName: "allowance",
-        args: [user, (lifiQuote?.transactionRequest.to ?? zeroAddress) as Address],
-        chainId: evmChainId!,
-      },
-    ],
-    query: { enabled: isConnected && isEvmChain && !isBase && !!usdcAddress },
-  });
-
   const baseUsdcBalance = baseReads.data?.[0].result as bigint | undefined;
-  const baseUsdcAllowance = baseReads.data?.[1].result as bigint | undefined;
-  const liYieldBalance = baseReads.data?.[2].result as bigint | undefined;
-  const totalAssets = baseReads.data?.[3].result as bigint | undefined;
+  const liYieldBalance = baseReads.data?.[1].result as bigint | undefined;
+  const totalAssets = baseReads.data?.[2].result as bigint | undefined;
 
-  const demoAllowance = demoReads.data?.[0].result as bigint | undefined;
+  const sourceUsdcBalance = isBase ? baseUsdcBalance : crossChainUsdcBalance;
+  const demoTokenBalance = demoBalanceReads.data?.[0].result as bigint | undefined;
 
-  const sourceUsdcBalance = isBase ? baseUsdcBalance : (sourceReads.data?.[0].result as bigint | undefined);
-  const sourceLifiAllowance = sourceReads.data?.[1].result as bigint | undefined;
+  const depositBalanceWei = useMemo(() => {
+    if (isLocalDemo) return demoTokenBalance;
+    if (isSolana) return undefined;
+    if (isBase) return baseUsdcBalance;
+    return sourceUsdcBalance;
+  }, [isLocalDemo, isSolana, isBase, demoTokenBalance, baseUsdcBalance, sourceUsdcBalance]);
+
+  /** Decimals for the token the deposit input represents (demo mock = 18, USDC = 6). */
+  const depositInputDecimals = isLocalDemo ? 18 : ASSET_DECIMALS;
+
+  const pctButtonsDisabled =
+    isPending ||
+    isSolana ||
+    depositBalanceWei === undefined ||
+    depositBalanceWei <= ZERO;
+
+  function applyDepositPercent(pct: 25 | 50 | 75 | "max") {
+    const b = depositBalanceWei;
+    if (b === undefined || b <= ZERO) return;
+    const amount = pct === "max" ? b : (b * BigInt(pct)) / 100n;
+    setDepositInput(formatAmountForInput(amount, depositInputDecimals));
+    setLifiQuote(null);
+    setQuoteError(null);
+  }
 
   // ---------- LiFi quote ----------
   const fetchLifiQuote = useCallback(async () => {
@@ -309,9 +359,6 @@ export function VaultPanel() {
 
     const fromAddress = isEvmChain ? address : publicKey?.toBase58();
     if (!fromAddress) return;
-
-    // Shares are always received by the connected EVM wallet on Base.
-    const vaultReceiver = address ?? zeroAddress;
 
     // For EVM: use USDC address; for Solana: use SPL USDC
     const fromToken = isEvmChain ? usdcAddress : SOLANA_USDC;
@@ -322,60 +369,147 @@ export function VaultPanel() {
     setLifiQuote(null);
 
     try {
-      const depositCallData = encodeFunctionData({
-        abi: liYieldVaultAbi,
-        functionName: "deposit",
-        args: [BigInt(0), vaultReceiver],
-      });
+      const vaultReceiverAddr = getAddress(address);
 
-      const params = new URLSearchParams({
-        fromChain: String(selectedChainId),
-        toChain: String(BASE_CHAIN_ID),
-        fromToken,
-        toToken: USDC_BASE,
-        fromAmount: String(depositAmount),
-        fromAddress,
-        toContractAddress: VAULT_BASE_ADDRESS,
-        toContractCallData: depositCallData,
-        toContractGasLimit: LIFI_GAS_LIMIT,
-        slippage: "0.005",
-      });
+      if (isEvmChain) {
+        // Preview bridge output on Base (no destination call).
+        const previewParams = new URLSearchParams({
+          fromChain: String(selectedChainId),
+          toChain: String(BASE_CHAIN_ID),
+          fromToken,
+          toToken: USDC_BASE,
+          fromAmount: String(depositAmount),
+          fromAddress,
+          toAddress: fromAddress,
+          slippage: "0.005",
+          integrator: LIFI_INTEGRATOR,
+        });
+        const previewRes = await fetch(`${LIFI_API}/quote?${previewParams}`);
+        if (!previewRes.ok) {
+          const err = await previewRes.json().catch(() => ({}));
+          throw new Error(err.message ?? `LiFi preview error ${previewRes.status}`);
+        }
+        const previewJson = (await previewRes.json()) as {
+          estimate?: { toAmount?: string; toAmountMin?: string };
+        };
+        const previewDestMin = BigInt(
+          previewJson.estimate?.toAmountMin ?? previewJson.estimate?.toAmount ?? "0"
+        );
+        if (previewDestMin <= ZERO) {
+          throw new Error("LiFi returned no destination USDC for this route; try another amount.");
+        }
+        const vaultDepositAssets =
+          previewDestMin > LIFI_USDC_DEST_BUFFER_UNITS
+            ? previewDestMin - LIFI_USDC_DEST_BUFFER_UNITS
+            : previewDestMin;
 
-      const res = await fetch(`${LIFI_API}/quote?${params}`);
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.message ?? `LiFi API error ${res.status}`);
+        const depositCalldata = encodeFunctionData({
+          abi: liYieldVaultAbi,
+          functionName: "deposit",
+          args: [vaultDepositAssets, vaultReceiverAddr],
+        });
+
+        const ccBody = {
+          fromChain: evmNumericChainId!,
+          toChain: BASE_CHAIN_ID,
+          fromToken,
+          toToken: USDC_BASE,
+          fromAddress,
+          fromAmount: String(depositAmount),
+          contractCalls: [
+            {
+              fromAmount: String(vaultDepositAssets),
+              fromTokenAddress: USDC_BASE,
+              toTokenAddress: USDC_BASE,
+              toContractAddress: VAULT_BASE_ADDRESS,
+              toContractCallData: depositCalldata,
+              toContractGasLimit: LIFI_DEST_VAULT_GAS_LIMIT,
+            },
+          ],
+          slippage: 0.005,
+          integrator: LIFI_INTEGRATOR,
+        };
+
+        const ccRes = await fetch(`${LIFI_API}/quote/contractCalls`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(ccBody),
+        });
+        if (!ccRes.ok) {
+          const err = await ccRes.json().catch(() => ({}));
+          throw new Error(err.message ?? `LiFi contractCalls error ${ccRes.status}`);
+        }
+        const quote = (await ccRes.json()) as LifiQuote;
+        const est = quote.estimate;
+        if (est && (!est.toAmount || est.toAmount === "0")) {
+          quote.estimate = {
+            ...est,
+            toAmount: String(vaultDepositAssets),
+            feeCosts: est.feeCosts ?? [],
+            executionDuration: est.executionDuration ?? 0,
+          };
+        }
+        setLifiQuote(quote);
+      } else {
+        // Solana → EVM: legacy GET quote with destination calldata (contractCalls POST is EVM-oriented).
+        const depositCallData = encodeFunctionData({
+          abi: liYieldVaultAbi,
+          functionName: "deposit",
+          args: [BigInt(0), vaultReceiverAddr],
+        });
+
+        const params = new URLSearchParams({
+          fromChain: String(selectedChainId),
+          toChain: String(BASE_CHAIN_ID),
+          fromToken,
+          toToken: USDC_BASE,
+          fromAmount: String(depositAmount),
+          fromAddress,
+          toAddress: address,
+          toContractAddress: VAULT_BASE_ADDRESS,
+          toContractCallData: depositCallData,
+          toContractGasLimit: LIFI_DEST_VAULT_GAS_LIMIT,
+          slippage: "0.005",
+          integrator: LIFI_INTEGRATOR,
+        });
+
+        const res = await fetch(`${LIFI_API}/quote?${params}`);
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.message ?? `LiFi API error ${res.status}`);
+        }
+        const quote: LifiQuote = await res.json();
+
+        const toAmount = BigInt(quote.estimate.toAmount);
+        const finalCallData = encodeFunctionData({
+          abi: liYieldVaultAbi,
+          functionName: "deposit",
+          args: [toAmount, vaultReceiverAddr],
+        });
+
+        const params2 = new URLSearchParams({
+          fromChain: String(selectedChainId),
+          toChain: String(BASE_CHAIN_ID),
+          fromToken,
+          toToken: USDC_BASE,
+          fromAmount: String(depositAmount),
+          fromAddress,
+          toAddress: address,
+          toContractAddress: VAULT_BASE_ADDRESS,
+          toContractCallData: finalCallData,
+          toContractGasLimit: LIFI_DEST_VAULT_GAS_LIMIT,
+          slippage: "0.005",
+          integrator: LIFI_INTEGRATOR,
+        });
+
+        const res2 = await fetch(`${LIFI_API}/quote?${params2}`);
+        if (!res2.ok) {
+          const err = await res2.json().catch(() => ({}));
+          throw new Error(err.message ?? `LiFi API error ${res2.status}`);
+        }
+        const quote2: LifiQuote = await res2.json();
+        setLifiQuote(quote2);
       }
-      const quote: LifiQuote = await res.json();
-
-      // Re-encode with actual output amount
-      const toAmount = BigInt(quote.estimate.toAmount);
-      const finalCallData = encodeFunctionData({
-        abi: liYieldVaultAbi,
-        functionName: "deposit",
-        args: [toAmount, vaultReceiver],
-      });
-
-      const params2 = new URLSearchParams({
-        fromChain: String(selectedChainId),
-        toChain: String(BASE_CHAIN_ID),
-        fromToken,
-        toToken: USDC_BASE,
-        fromAmount: String(depositAmount),
-        fromAddress,
-        toContractAddress: VAULT_BASE_ADDRESS,
-        toContractCallData: finalCallData,
-        toContractGasLimit: LIFI_GAS_LIMIT,
-        slippage: "0.005",
-      });
-
-      const res2 = await fetch(`${LIFI_API}/quote?${params2}`);
-      if (!res2.ok) {
-        const err = await res2.json().catch(() => ({}));
-        throw new Error(err.message ?? `LiFi API error ${res2.status}`);
-      }
-      const quote2: LifiQuote = await res2.json();
-      setLifiQuote(quote2);
     } catch (err: unknown) {
       setQuoteError(err instanceof Error ? err.message : "Failed to get quote");
     } finally {
@@ -388,6 +522,7 @@ export function VaultPanel() {
     if (depositAmount <= ZERO || !address) return;
     if (isSolana && !publicKey) return;
 
+    setVaultActionError(null);
     try {
       if (!hasBaseDeployment && hasDemoDeployment) {
         const rpcChainId = await getLocalRpcChainId();
@@ -396,7 +531,13 @@ export function VaultPanel() {
           await switchChainAsync({ chainId: rpcChainId });
         }
         const demoAmount = parseUnits(depositInput, 18);
-        if ((demoAllowance ?? ZERO) < demoAmount) {
+        const demoAllowanceOnChain = await readContract(wagmiConfig, {
+          ...contracts.mockErc20,
+          functionName: "allowance",
+          args: [address, contracts.vault.address],
+          chainId: rpcChainId,
+        });
+        if (demoAllowanceOnChain < demoAmount) {
           setDepositStep("approving");
           const approveHash = await writeContractAsync({
             ...contracts.mockErc20,
@@ -415,9 +556,26 @@ export function VaultPanel() {
           chainId: rpcChainId,
         });
         setLocalHash(depositHash);
+        const depReceipt = await waitForTransactionReceipt(wagmiConfig, {
+          hash: depositHash,
+          chainId: rpcChainId,
+        });
+        if (depReceipt.status !== "success") {
+          throw new Error("Demo deposit reverted on-chain — see tx on your explorer.");
+        }
       } else if (isBase) {
         // Base direct deposit
-        if ((baseUsdcAllowance ?? ZERO) < depositAmount) {
+        if (connectedChainId !== BASE_CHAIN_ID) {
+          await switchChainAsync({ chainId: BASE_CHAIN_ID });
+        }
+        const usdcAllowance = await readContract(wagmiConfig, {
+          address: USDC_BASE,
+          abi: erc20Abi,
+          functionName: "allowance",
+          args: [address, VAULT_BASE_ADDRESS],
+          chainId: BASE_CHAIN_ID,
+        });
+        if (usdcAllowance < depositAmount) {
           setDepositStep("approving");
           const approveHash = await writeContractAsync({
             address: USDC_BASE,
@@ -434,28 +592,48 @@ export function VaultPanel() {
           address: VAULT_BASE_ADDRESS,
           abi: liYieldVaultAbi,
           functionName: "deposit",
-          args: [depositAmount, address],
+          args: [depositAmount, getAddress(address)],
           chainId: BASE_CHAIN_ID,
         });
         setLocalHash(depositHash);
+        const depReceipt = await waitForTransactionReceipt(wagmiConfig, {
+          hash: depositHash,
+          chainId: BASE_CHAIN_ID,
+        });
+        if (depReceipt.status !== "success") {
+          throw new Error(
+            "Deposit reverted on-chain (USDC was not moved). Open the tx on BaseScan and check Internal Tx / Logs."
+          );
+        }
       } else if (isEvmChain) {
         // EVM cross-chain via LiFi
         if (!lifiQuote || !usdcAddress || !lifiQuote.transactionRequest.to) return;
-        if (connectedChainId !== evmChainId) {
-          await switchChainAsync({ chainId: evmChainId! });
+        const lifiSpender = lifiErc20Spender;
+        if (!lifiSpender) return;
+        if (connectedChainId !== evmNumericChainId) {
+          await switchChainAsync({ chainId: evmNumericChainId! });
         }
-        if ((sourceLifiAllowance ?? ZERO) < depositAmount) {
+        const bridgeAllowance = await readContract(wagmiConfig, {
+          address: usdcAddress,
+          abi: erc20Abi,
+          functionName: "allowance",
+          args: [address, lifiSpender],
+          chainId: evmNumericChainId,
+        });
+        if (bridgeAllowance < depositAmount) {
           setDepositStep("approving");
-          const spender = lifiQuote.transactionRequest.to as Address;
           const approveHash = await writeContractAsync({
             address: usdcAddress,
             abi: erc20Abi,
             functionName: "approve",
-            args: [spender, maxUint256],
-            chainId: evmChainId,
+            args: [lifiSpender, maxUint256],
+            chainId: evmNumericChainId,
           });
           setLocalHash(approveHash);
-          await waitForTransactionReceipt(wagmiConfig, { hash: approveHash, chainId: evmChainId });
+          await waitForTransactionReceipt(wagmiConfig, {
+            hash: approveHash,
+            chainId: evmNumericChainId,
+          });
         }
         setDepositStep("bridging");
         const tx = lifiQuote.transactionRequest;
@@ -463,10 +641,19 @@ export function VaultPanel() {
           to: tx.to as Address,
           data: tx.data as `0x${string}`,
           value: BigInt(tx.value ?? "0"),
-          chainId: evmChainId,
-          ...(tx.gasLimit ? { gas: BigInt(tx.gasLimit) } : {}),
+          chainId: evmNumericChainId,
+          // LiFi often returns a very padded `gasLimit`. Passing it makes wallets require
+          // balance >= gasLimit * maxFeePerGas + value, which triggers false "insufficient funds"
+          // on L2s (e.g. Arbitrum) even when actual gas is far lower. Let the wallet/RPC estimate.
         });
         setLocalHash(bridgeHash);
+        const bridgeReceipt = await waitForTransactionReceipt(wagmiConfig, {
+          hash: bridgeHash,
+          chainId: evmNumericChainId,
+        });
+        if (bridgeReceipt.status !== "success") {
+          throw new Error("Bridge transaction reverted — USDC was not sent. Check the tx on your source-chain explorer.");
+        }
       } else if (isSolana) {
         if (!lifiQuote?.transactionRequest?.data || !sendSolanaTx) return;
         setLastSolanaSig(null);
@@ -480,6 +667,10 @@ export function VaultPanel() {
         });
         setLastSolanaSig(sig);
       }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Deposit failed";
+      setVaultActionError(message);
+      console.error("[VaultPanel] handleDeposit", err);
     } finally {
       setDepositStep("idle");
       setSolanaSending(false);
@@ -520,6 +711,7 @@ export function VaultPanel() {
 
   const statusText = (() => {
     if (!isConnected) return "Connect a wallet to deposit USDC into the LiYield vault on Base.";
+    if (vaultActionError) return vaultActionError;
     if (receipt.isLoading) return "Transaction pending…";
     if (isSolana && lastSolanaSig) return `Solana submitted: ${lastSolanaSig}`;
     if (receipt.isSuccess && txHash) return `Confirmed: ${txHash}`;
@@ -547,7 +739,13 @@ export function VaultPanel() {
         <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
           <div className="text-xs text-white/50">USDC balance ({sourceName})</div>
           <div className="mt-2 text-xl font-semibold text-white">
-            {isSolana ? "—" : formatUsdc(sourceUsdcBalance)}
+            {isSolana
+              ? "—"
+              : isBase
+                ? formatUsdc(baseUsdcBalance)
+                : crossChainUsdcBalancePending
+                  ? "…"
+                  : formatUsdc(crossChainUsdcBalance)}
           </div>
         </div>
         <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
@@ -622,7 +820,28 @@ export function VaultPanel() {
             </div>
           )}
 
-          {/* Amount input */}
+          {/* Amount + % presets */}
+          <div className="mt-3 flex flex-wrap gap-2">
+            {([25, 50, 75] as const).map((pct) => (
+              <button
+                key={pct}
+                type="button"
+                disabled={pctButtonsDisabled}
+                onClick={() => applyDepositPercent(pct)}
+                className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-white/80 hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {pct}%
+              </button>
+            ))}
+            <button
+              type="button"
+              disabled={pctButtonsDisabled}
+              onClick={() => applyDepositPercent("max")}
+              className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-white/80 hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Max
+            </button>
+          </div>
           <input
             value={depositInput}
             disabled={chainSelectLocked}
@@ -631,9 +850,18 @@ export function VaultPanel() {
               setLifiQuote(null);
               setQuoteError(null);
             }}
-            className="mt-3 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            className="mt-2 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none disabled:cursor-not-allowed disabled:opacity-50"
             placeholder="100"
           />
+
+          {isBase && hasBaseDeployment && (
+            <p className="mt-2 text-xs text-white/45 leading-relaxed">
+              Wallet preview shows <span className="font-mono">deposit(assets, receiver)</span> on the vault. Base USDC
+              is pulled inside the contract via <span className="font-mono">transferFrom</span> (no USDC address in
+              calldata—this is normal for ERC-4626). The second argument is your address; apps like Rabby often shorten
+              it (e.g. “888888” for <span className="font-mono">0x888888…</span>).
+            </p>
+          )}
 
           {/* LiFi quote block (cross-chain only) */}
           {!isBase && !isLocalDemo && (
@@ -685,6 +913,14 @@ export function VaultPanel() {
                     </div>
                   )}
                 </div>
+              )}
+
+              {isEvmChain && !isBase && !isLocalDemo && (
+                <p className="mt-2 text-xs text-white/45 leading-relaxed">
+                  On the source chain you need enough <span className="font-mono">ETH</span> (or the chain gas token) to
+                  pay gas and any <span className="font-mono">value</span> the route attaches—USDC alone is not enough.
+                  If the wallet reports insufficient funds, add a bit more gas token on {sourceName}.
+                </p>
               )}
 
               {isSolana && lifiQuote && (
