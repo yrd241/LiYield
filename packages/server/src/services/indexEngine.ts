@@ -12,6 +12,7 @@ import { fetchEarnVault, mergeEarnVaultData } from "./earn.js";
 import { getEtfConfig, getStrategyConfig, resolveCandidateTargets } from "./etfRegistry.js";
 import { fetchLifiToken } from "./lifi.js";
 import { buildStrategySummary, computeEqualWeights, rankTargetsByApy7d, selectTargets } from "./strategyEngine.js";
+import { fetchVaultNavOnchain } from "./vaultNav.js";
 
 function toUsd(value?: string): number | null {
   if (!value) return null;
@@ -24,7 +25,9 @@ function buildVaults(
   candidateTargets: EarnTargetConfig[],
   selectedTargets: EarnTargetConfig[],
   tokenMeta: Map<string, LifiToken | null>,
-  earnVaults: Map<string, EarnVaultData | null>
+  earnVaults: Map<string, EarnVaultData | null>,
+  /** When set, per-row "allocation" USD = this NAV × weight (on-chain vault assets). */
+  allocationNavUsd: number | null
 ): WeightedVault[] {
   const selectedIds = new Set(selectedTargets.map((target) => target.id));
   const ranking = new Map(rankTargetsByApy7d(candidateTargets).map((target, index) => [target.id, index + 1]));
@@ -43,7 +46,10 @@ function buildVaults(
       symbol: token?.symbol ?? earn.lpTokenSymbol ?? target.market,
       toToken: target.toToken,
       category: target.category,
-      tvlUsd: earn.tvlUsd ?? (etf.navUsd * weights[index]) / 10_000,
+      tvlUsd:
+        allocationNavUsd !== null
+          ? (allocationNavUsd * weights[index]) / 10_000
+          : earn.tvlUsd ?? (etf.navUsd * weights[index]) / 10_000,
       apy: earn.apy,
       recentApy7d: earn.recentApy7d,
       weightBps: weights[index],
@@ -131,6 +137,16 @@ export async function buildIndexSnapshot(
 ): Promise<IndexSnapshot> {
   const etf = getEtfConfig(etfId);
   const strategy = getStrategyConfig(etf.strategyId);
+  const vaultNav = await fetchVaultNavOnchain();
+  const navBasis = vaultNav?.navUsd ?? etf.navUsd;
+  const sharesBasis = vaultNav?.totalSharesHuman ?? etf.totalShares;
+  const priceBasis =
+    vaultNav != null
+      ? vaultNav.priceUsd
+      : etf.totalShares > 0
+        ? etf.navUsd / etf.totalShares
+        : 0;
+
   const candidateTargets = await resolveCandidateTargets(strategy, cacheTtlMs);
   const earnVaults = await loadEarnVaults(candidateTargets, cacheTtlMs);
   const runtimeTargets = applyEarnRuntimeData(candidateTargets, earnVaults);
@@ -140,7 +156,14 @@ export async function buildIndexSnapshot(
   );
   const tokenMeta = new Map(tokenEntries);
   const now = new Date();
-  const vaults = buildVaults(etf, runtimeTargets, selectedTargets, tokenMeta, earnVaults);
+  const vaults = buildVaults(
+    etf,
+    runtimeTargets,
+    selectedTargets,
+    tokenMeta,
+    earnVaults,
+    vaultNav != null ? vaultNav.navUsd : null
+  );
 
   return {
     computedAt: now.toISOString(),
@@ -152,10 +175,11 @@ export async function buildIndexSnapshot(
       description: etf.description,
     },
     strategy: buildStrategySummary(etf, strategy, candidateTargets, selectedTargets, now),
-    totalTvlUsd: etf.navUsd,
-    totalShares: etf.totalShares,
-    priceUsd: etf.totalShares > 0 ? etf.navUsd / etf.totalShares : 0,
+    totalTvlUsd: navBasis,
+    totalShares: sharesBasis,
+    priceUsd: priceBasis,
     vaults,
+    navSource: vaultNav != null ? "onchain" : "fallback",
   };
 }
 

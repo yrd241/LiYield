@@ -35,7 +35,8 @@ export const messages: Record<Locale, MessageDict> = {
     home_apiErrorTitle: "API unreachable",
     home_apiErrorBody:
       "Ensure the server is running at localhost:8787. You can change it via NEXT_PUBLIC_API_BASE.",
-    home_navTitle: "Total Index NAV (synthetic)",
+    home_navTitle_onchain: "Total Index NAV (on-chain vault)",
+    home_navTitle_fallback: "Total Index NAV (configured model)",
     home_updated: "Updated:",
     home_priceTitle: "ETF Price",
     home_shares: "Shares:",
@@ -132,7 +133,8 @@ export const messages: Record<Locale, MessageDict> = {
     home_apiErrorTitle: "无法连接 API",
     home_apiErrorBody:
       "请确认服务已在 localhost:8787 运行，或通过 NEXT_PUBLIC_API_BASE 修改地址。",
-    home_navTitle: "指数总净值（模拟）",
+    home_navTitle_onchain: "指数总净值（链上金库）",
+    home_navTitle_fallback: "指数总净值（配置估值）",
     home_updated: "更新：",
     home_priceTitle: "ETF 价格",
     home_shares: "份额：",

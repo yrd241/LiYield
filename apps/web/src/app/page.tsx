@@ -65,13 +65,22 @@ export default function Home() {
               <div>
                 <div className="font-medium text-white">{t("home_apiErrorTitle")}</div>
                 <div className="mt-1 text-sm text-white/60">{t("home_apiErrorBody")}</div>
+                {q.error instanceof Error && q.error.message ? (
+                  <div className="mt-2 rounded-lg bg-white/5 px-3 py-2 font-mono text-xs text-red-200/90">
+                    {q.error.message}
+                  </div>
+                ) : null}
               </div>
             </Card>
           ) : null}
 
           <section className="grid gap-4 md:grid-cols-4">
             <Card>
-              <CardTitle>{t("home_navTitle")}</CardTitle>
+              <CardTitle>
+                {t(
+                  q.data?.navSource === "onchain" ? "home_navTitle_onchain" : "home_navTitle_fallback"
+                )}
+              </CardTitle>
               <CardValue>{metrics ? formatUsd(metrics.total) : "—"}</CardValue>
               <div className="mt-3 text-xs text-white/50">
                 {t("home_updated")} {q.data?.computedAt ?? "—"}

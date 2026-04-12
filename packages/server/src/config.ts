@@ -4,6 +4,16 @@ import type { EarnTargetConfig, EtfConfig, EtfStrategyConfig } from "./types.js"
 
 const isNodeTestRuntime = process.execArgv.includes("--test");
 
+/**
+ * Read vault NAV from chain for `/api/index` and index snapshots.
+ * Evaluated per call so tests can toggle `process.env` without reloading modules.
+ */
+export function readVaultNavOnchainEnabled(): boolean {
+  return isNodeTestRuntime
+    ? process.env.LIYIELD_VAULT_NAV_ONCHAIN_ENABLED === "true"
+    : process.env.LIYIELD_VAULT_NAV_ONCHAIN_ENABLED !== "false";
+}
+
 export const defaultEarnTargets: readonly EarnTargetConfig[] = [
   {
     id: "ethena-susde-ethereum",
@@ -81,7 +91,7 @@ export const defaultStrategies: readonly EtfStrategyConfig[] = [
     dynamicUniverse: {
       source: "lifi-earn",
       queries: [
-        { sortBy: "apy", limit: 100 },
+        { sortBy: "apy", limit: 10 },
       ],
       transactionalOnly: true,
       redeemableOnly: true,
@@ -136,8 +146,9 @@ export const serverConfig = {
   earnSnapshotInitialDelayMs: Number(process.env.LIYIELD_EARN_SNAPSHOT_INITIAL_DELAY_MS) || 15 * 1000,
   /** Max locally persisted Earn snapshots per ETF in the local SQLite store. */
   earnSnapshotHistoryLimit: Number(process.env.LIYIELD_EARN_SNAPSHOT_HISTORY_LIMIT) || 1000,
-  /** Path to the deployment file used by server-side keepers. */
-  keeperDeploymentFile: process.env.LIYIELD_KEEPER_DEPLOYMENT_FILE ?? "packages/contracts/deployments/contracts.local.json",
+  /** Path to the deployment file used by server-side keepers (default: Base mainnet manifest in repo). */
+  keeperDeploymentFile:
+    process.env.LIYIELD_KEEPER_DEPLOYMENT_FILE ?? "packages/contracts/deployments/contracts.base.json",
   /** Keeper private key used for on-chain transactions. Falls back to PRIVATE_KEY for simple local startup. */
   keeperPrivateKey: process.env.LIYIELD_KEEPER_PRIVATE_KEY ?? process.env.PRIVATE_KEY ?? "",
   /** Optional override for the keeper executor/recipient address. */
@@ -194,6 +205,14 @@ export const serverConfig = {
 };
 
 export function rpcUrlForChain(chainId: number): string {
+  if (chainId === 8453) {
+    const base =
+      process.env.LIYIELD_BASE_RPC_URL ??
+      process.env.LIYIELD_RPC_URL_8453 ??
+      process.env.LIYIELD_RPC_URL;
+    if (base && base.length > 0) return base;
+    return "wss://base.drpc.org";
+  }
   const envKey = `LIYIELD_RPC_URL_${chainId}`;
   const fromSpecific = process.env[envKey];
   if (fromSpecific && fromSpecific.length > 0) return fromSpecific;

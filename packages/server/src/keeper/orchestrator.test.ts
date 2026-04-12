@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import type { IndexSnapshot, WeightedVault } from "../types.js";
@@ -114,6 +117,7 @@ test("buildKeeperExitTasks builds exit routes and divestment reductions from sna
 });
 
 test("runKeeperCycle builds enter allocation from vault idle assets and executes mocked tasks", async () => {
+  const tmp = await mkdtemp(join(tmpdir(), "liyield-orch-"));
   const next = snapshot([vault("morpho-steakhouse-usdc-base", 10000, true)]);
   const result = await runKeeperCycle("liyield-core", {
     readLastSnapshot: async () => null,
@@ -160,6 +164,7 @@ test("runKeeperCycle builds enter allocation from vault idle assets and executes
       executeRoute: async () => ({ executionId: "exec-1", txHash: "0xroute" }),
     },
     writeSnapshot: async () => undefined,
+    earnSnapshotStore: { filePath: join(tmp, "earn.sqlite") },
   }, { dryRun: false });
 
   assert.equal(result.exitRun, null);

@@ -92,15 +92,42 @@ test("GET /api/etfs returns configured ETFs without external network calls", asy
 });
 
 test("GET /api/index returns the persisted rebalance snapshot from the database", async () => {
-  const stores = await tempStorePaths();
-  await writeSnapshot(snapshot(), stores.snapshotStore);
+  const prevNav = process.env.LIYIELD_VAULT_NAV_ONCHAIN_ENABLED;
+  process.env.LIYIELD_VAULT_NAV_ONCHAIN_ENABLED = "false";
+  try {
+    const stores = await tempStorePaths();
+    await writeSnapshot(snapshot(), stores.snapshotStore);
 
-  const res = await createApp(stores).request("/api/index?etfId=liyield-core&mode=strategy");
+    const res = await createApp(stores).request("/api/index?etfId=liyield-core&mode=strategy");
+
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as IndexSnapshot;
+    assert.equal(body.computedAt, "2026-04-08T00:00:00.000Z");
+    assert.equal(body.vaults[0].targetId, "morpho");
+    assert.equal(body.navSource, "fallback");
+    assert.equal(body.totalTvlUsd, 100);
+  } finally {
+    if (prevNav === undefined) delete process.env.LIYIELD_VAULT_NAV_ONCHAIN_ENABLED;
+    else process.env.LIYIELD_VAULT_NAV_ONCHAIN_ENABLED = prevNav;
+  }
+});
+
+test("GET /api/index mode=equal returns a live-built snapshot", async () => {
+  const stores = await tempStorePaths();
+  const res = await createApp({
+    ...stores,
+    indexSnapshotBuilder: async (_ttl, mode, id) => ({
+      ...snapshot(),
+      mode,
+      etf: { ...snapshot().etf, id },
+      vaults: [vault("morpho"), { ...vault("renzo"), weightBps: 5000, rank7d: 2 }],
+    }),
+  }).request("/api/index?etfId=liyield-core&mode=equal");
 
   assert.equal(res.status, 200);
   const body = (await res.json()) as IndexSnapshot;
-  assert.equal(body.computedAt, "2026-04-08T00:00:00.000Z");
-  assert.equal(body.vaults[0].targetId, "morpho");
+  assert.equal(body.mode, "equal");
+  assert.equal(body.vaults.length, 2);
 });
 
 test("GET /api/earn/targets returns the persisted rebalance candidate catalog from the database", async () => {

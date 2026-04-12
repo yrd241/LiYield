@@ -1,7 +1,8 @@
 import { serve } from "@hono/node-server";
 
 import { createApp } from "./app.js";
-import { serverConfig } from "./config.js";
+import { rpcUrlForChain, serverConfig } from "./config.js";
+import { getKeeperDeploymentPath, loadKeeperDeployment } from "./keeper/onchain.js";
 import { runKeeperCycle } from "./keeper/orchestrator.js";
 import { persistKeeperRun, reconcileStoredKeeperRuns, startKeeperScheduler } from "./keeper/service.js";
 import { runMarketOracleCycle, startMarketOracleScheduler } from "./oracle/market.js";
@@ -18,6 +19,27 @@ import { listEtfs } from "./services/etfRegistry.js";
 import { startAutoRefreshScheduler } from "./services/refresh.js";
 import { configureManagedTermOnchain } from "./terms/onchain.js";
 import { ensureTermLifecycle, startTermScheduler } from "./terms/service.js";
+
+function logKeeperDeploymentBootstrap() {
+  try {
+    const path = getKeeperDeploymentPath();
+    const dep = loadKeeperDeployment();
+    const rpc = rpcUrlForChain(dep.chainId);
+    const rpcHint = rpc.startsWith("wss") || rpc.startsWith("ws") ? "websocket RPC" : rpc;
+    console.info(`[LiYield] Keeper deployment: ${path}`);
+    console.info(`[LiYield] Vault chainId=${dep.chainId} vault=${dep.vault} → ${rpcHint}`);
+    if (dep.chainId === 31337) {
+      console.info(
+        "[LiYield] Anvil / local chain (31337). Server default deployment is Base; you pointed LIYIELD_KEEPER_DEPLOYMENT_FILE at a local manifest."
+      );
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`[LiYield] Keeper deployment not loaded (${message})`);
+  }
+}
+
+logKeeperDeploymentBootstrap();
 
 startAutoRefreshScheduler();
 startEarnSnapshotScheduler();

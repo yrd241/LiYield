@@ -27,8 +27,8 @@ import type { KeeperDeployment } from "../keeper/onchain.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "..", "..", "..", "..");
-const defaultDeploymentPath = "packages/contracts/deployments/contracts.local.json";
-const defaultBaseDeploymentPath = "packages/contracts/deployments/contracts.base.json";
+const defaultDeploymentPath = "packages/contracts/deployments/contracts.base.json";
+const defaultBaseDeploymentPath = defaultDeploymentPath;
 const defaultWebDeploymentPath = "apps/web/src/lib/generated/contracts.local.json";
 const defaultWebBaseDeploymentPath = "apps/web/src/lib/generated/contracts.base.json";
 const defaultVaultOnlyDeploymentPath = "packages/contracts/deployments/contracts.vault-only.json";

@@ -68,6 +68,7 @@ import { diffSnapshots } from "./services/rebalance.js";
 import { refreshEtfSnapshot } from "./services/refresh.js";
 import { readLastSnapshot } from "./services/snapshotFile.js";
 import type { SqliteStoreOptions } from "./services/sqlite.js";
+import { fetchVaultNavOnchain, overlayVaultNavOnSnapshot } from "./services/vaultNav.js";
 import { ensureTermLifecycle, listManagedTermsWithStatus, resolveSettlementTerm } from "./terms/service.js";
 import { type TermStoreOptions } from "./terms/store.js";
 import { configureManagedTermOnchain } from "./terms/onchain.js";
@@ -160,6 +161,8 @@ export type AppDeps = {
   earnSnapshot?: EarnSnapshotDeps;
   earnSnapshotStore?: EarnSnapshotStoreOptions;
   snapshotStore?: SqliteStoreOptions;
+  /** Override for tests; production uses `buildIndexSnapshot`. */
+  indexSnapshotBuilder?: typeof buildIndexSnapshot;
   termStore?: TermStoreOptions;
   termLifecycleRunner?: typeof ensureTermLifecycle;
 };
@@ -193,6 +196,7 @@ export function createApp(deps: AppDeps = {}): Hono {
         }
       : undefined);
   const termLifecycleRunner = deps.termLifecycleRunner ?? ensureTermLifecycle;
+  const indexSnapshotBuilder = deps.indexSnapshotBuilder ?? buildIndexSnapshot;
 
   app.use(
     "/*",
@@ -214,7 +218,7 @@ export function createApp(deps: AppDeps = {}): Hono {
 <ul>
 <li><a href="/health">/health</a></li>
 <li><a href="/api/etfs">/api/etfs</a></li>
-<li><a href="/api/index">/api/index</a> — <code>?etfId=${defaultEtfId}&mode=strategy</code></li>
+<li><a href="/api/index">/api/index</a> — <code>?etfId=${defaultEtfId}&mode=strategy|equal</code> (strategy = persisted weights + live on-chain NAV when enabled; equal = fully live)</li>
 <li><a href="/api/earn/targets">/api/earn/targets</a> — <code>?etfId=${defaultEtfId}</code></li>
 <li><a href="/api/earn/vaults?chainId=8453&asset=USDC&sortBy=apy&limit=5">/api/earn/vaults</a></li>
 <li><a href="/api/earn/snapshots">/api/earn/snapshots</a> — <code>?etfId=${defaultEtfId}&limit=20</code></li>
@@ -298,14 +302,16 @@ export function createApp(deps: AppDeps = {}): Hono {
   app.get("/api/index", async (c) => {
     const mode = modeSchema.parse(c.req.query("mode") ?? "strategy");
     const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
-    if (mode !== "strategy") {
-      return c.json({ error: "Only persisted strategy snapshots are available from the database" }, 400);
+    if (mode === "equal") {
+      const snap = await indexSnapshotBuilder(serverConfig.lifiCacheTtlMs, "equal", etfId);
+      return c.json(snap);
     }
     const snap = await readLastSnapshot(etfId, deps.snapshotStore);
     if (!snap) {
       return c.json({ error: "No persisted rebalance snapshot found. Run a rebalance first." }, 404);
     }
-    return c.json(snap);
+    const vaultNav = await fetchVaultNavOnchain();
+    return c.json(overlayVaultNavOnSnapshot(snap, vaultNav));
   });
 
   app.get("/api/earn/targets", async (c) => {

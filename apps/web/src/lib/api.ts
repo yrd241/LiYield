@@ -49,6 +49,7 @@ export type IndexSnapshot = {
   totalShares: number;
   priceUsd: number;
   vaults: WeightedVault[];
+  navSource?: "onchain" | "fallback";
 };
 
 export type EtfPricePoint = {

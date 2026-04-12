@@ -10,8 +10,10 @@ import {
   keccak256,
   maxUint256,
   toBytes,
+  webSocket,
   type Address,
   type Hex,
+  type Transport,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
@@ -155,11 +157,21 @@ const publicClients = new Map<number, ReturnType<typeof createPublicClient>>();
 const walletClients = new Map<number, ReturnType<typeof createWalletClient>>();
 let deploymentCache: KeeperDeployment | null = null;
 
+/** Supports `http(s)://` and `ws(s)://` RPC URLs (e.g. drpc WebSocket on Base). */
+export function transportFromRpcUrl(url: string): Transport {
+  const u = url.trim();
+  if (u.startsWith("wss://") || u.startsWith("ws://")) {
+    return webSocket(u);
+  }
+  return http(u);
+}
+
 function chainForId(chainId: number) {
   return defineLocalChain(chainId, rpcUrlForChain(chainId));
 }
 
-function deploymentPath(): string {
+/** Resolved path to the keeper deployment JSON (for logs / tooling). */
+export function getKeeperDeploymentPath(): string {
   if (isAbsolute(serverConfig.keeperDeploymentFile)) {
     return serverConfig.keeperDeploymentFile;
   }
@@ -175,6 +187,10 @@ function deploymentPath(): string {
   }
 
   return cwdCandidate;
+}
+
+function deploymentPath(): string {
+  return getKeeperDeploymentPath();
 }
 
 export function loadKeeperDeployment(): KeeperDeployment {
@@ -223,7 +239,7 @@ export function publicClient(chainId: number) {
   if (cached) return cached;
   const client = createPublicClient({
     chain: chainForId(chainId),
-    transport: http(rpcUrlForChain(chainId)),
+    transport: transportFromRpcUrl(rpcUrlForChain(chainId)),
   });
   publicClients.set(chainId, client);
   return client;
@@ -235,7 +251,7 @@ export function walletClient(chainId: number) {
   const client = createWalletClient({
     account: keeperAccount(),
     chain: chainForId(chainId),
-    transport: http(rpcUrlForChain(chainId)),
+    transport: transportFromRpcUrl(rpcUrlForChain(chainId)),
   });
   walletClients.set(chainId, client);
   return client;

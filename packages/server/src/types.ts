@@ -165,6 +165,8 @@ export type IndexSnapshot = {
   totalShares: number;
   priceUsd: number;
   vaults: WeightedVault[];
+  /** Set on API responses: vault `totalAssets` read vs ETF config fallbacks. */
+  navSource?: "onchain" | "fallback";
 };
 
 export type EarnDataSnapshot = {
