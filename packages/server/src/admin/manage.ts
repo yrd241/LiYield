@@ -15,6 +15,7 @@ import {
   maxUint256,
   parseUnits,
   toBytes,
+  zeroAddress,
   type Address,
   type Hex,
 } from "viem";
@@ -27,7 +28,11 @@ import type { KeeperDeployment } from "../keeper/onchain.js";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "..", "..", "..", "..");
 const defaultDeploymentPath = "packages/contracts/deployments/contracts.local.json";
+const defaultBaseDeploymentPath = "packages/contracts/deployments/contracts.base.json";
 const defaultWebDeploymentPath = "apps/web/src/lib/generated/contracts.local.json";
+const defaultWebBaseDeploymentPath = "apps/web/src/lib/generated/contracts.base.json";
+const defaultVaultOnlyDeploymentPath = "packages/contracts/deployments/contracts.vault-only.json";
+const defaultWebVaultOnlyDeploymentPath = "apps/web/src/lib/generated/contracts.vault-only.json";
 
 const accessControlAbi = [
   {
@@ -430,7 +435,11 @@ function resolveDeploymentPath(input?: string): string {
 function loadDeployment(input?: string): KeeperDeployment {
   const deploymentPath = resolveDeploymentPath(input);
   const raw = readFileSync(deploymentPath, "utf8");
-  return JSON.parse(raw) as KeeperDeployment;
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  if (typeof parsed.mockErc20 !== "string" && typeof parsed.usdc === "string") {
+    parsed.mockErc20 = parsed.usdc;
+  }
+  return parsed as KeeperDeployment;
 }
 
 function resolvePrivateKey(args: ParsedArgs): Hex {
@@ -580,6 +589,10 @@ Usage:
 
 Commands:
   deploy [--rpc-url URL] [--private-key KEY] [--output FILE] [--sync-web]
+  deploy-base [--rpc-url URL] [--private-key KEY] [--output FILE] [--sync-web]
+              (Base USDC vault; writes deployments/contracts.base.json by default)
+  deploy-vault [--rpc-url URL] [--private-key KEY] [--output FILE] [--sync-web]
+               (vault + liYIELD only; set LIYIELD_VAULT_ASSET for underlying token)
   sync-deployment [--from FILE] [--to FILE]
   status [--deployment-file FILE] [--term-id TERM]
   init [--deployment-file FILE] [--treasury-recipient ADDR] [--management-fee-bps N] [--fee-recipient ADDR]
@@ -648,6 +661,74 @@ function runDeploy(args: ParsedArgs) {
   }
 }
 
+function runDeployBase(args: ParsedArgs) {
+  const contractsDir = join(repoRoot, "packages/contracts");
+  const output = flagValue(args, "output")
+    ? resolvePath(flagValue(args, "output")!)
+    : resolvePath(defaultBaseDeploymentPath);
+  const env = {
+    ...process.env,
+    PRIVATE_KEY: resolvePrivateKey(args),
+    LIYIELD_DEPLOYMENT_OUTPUT_FILE: output,
+  };
+  const forgeArgs = [
+    "script",
+    "script/DeployBase.s.sol:DeployBase",
+    "--rpc-url",
+    rpcUrl(args),
+    "--broadcast",
+  ];
+
+  execFileSync("forge", forgeArgs, {
+    cwd: contractsDir,
+    env,
+    stdio: "inherit",
+  });
+
+  console.log(`Deployment manifest written to ${output}`);
+
+  if (flagBoolean(args, "sync-web")) {
+    syncDeploymentManifest(
+      output,
+      flagValue(args, "web-output") ?? defaultWebBaseDeploymentPath,
+    );
+  }
+}
+
+function runDeployVault(args: ParsedArgs) {
+  const contractsDir = join(repoRoot, "packages/contracts");
+  const output = flagValue(args, "output")
+    ? resolvePath(flagValue(args, "output")!)
+    : resolvePath(defaultVaultOnlyDeploymentPath);
+  const env = {
+    ...process.env,
+    PRIVATE_KEY: resolvePrivateKey(args),
+    LIYIELD_DEPLOYMENT_OUTPUT_FILE: output,
+  };
+  const forgeArgs = [
+    "script",
+    "script/DeployVaultOnly.s.sol:DeployVaultOnly",
+    "--rpc-url",
+    rpcUrl(args),
+    "--broadcast",
+  ];
+
+  execFileSync("forge", forgeArgs, {
+    cwd: contractsDir,
+    env,
+    stdio: "inherit",
+  });
+
+  console.log(`Deployment manifest written to ${output}`);
+
+  if (flagBoolean(args, "sync-web")) {
+    syncDeploymentManifest(
+      output,
+      flagValue(args, "web-output") ?? defaultWebVaultOnlyDeploymentPath,
+    );
+  }
+}
+
 async function runStatus(args: ParsedArgs) {
   const deployment = loadDeployment(flagValue(args, "deployment-file"));
   const publicClient = createPublicClient({
@@ -689,26 +770,38 @@ async function runStatus(args: ParsedArgs) {
     abi: vaultAdminAbi,
     functionName: "emergencyMode",
   })) as boolean;
-  const settlementLiquidity = (await publicClient.readContract({
-    address: getAddress(deployment.yieldSwapMarket),
-    abi: yieldSwapMarketAdminAbi,
-    functionName: "settlementLiquidity",
-  })) as bigint;
-  const insuranceFundBalance = (await publicClient.readContract({
-    address: getAddress(deployment.yieldSwapMarket),
-    abi: yieldSwapMarketAdminAbi,
-    functionName: "insuranceFundBalance",
-  })) as bigint;
-  const collateralPriceUsd = (await publicClient.readContract({
-    address: getAddress(deployment.yieldSwapMarket),
-    abi: yieldSwapMarketAdminAbi,
-    functionName: "collateralPriceUsd",
-  })) as bigint;
-  const oracleHeartbeat = (await publicClient.readContract({
-    address: getAddress(deployment.yieldSwapMarket),
-    abi: yieldSwapMarketAdminAbi,
-    functionName: "oracleHeartbeat",
-  })) as bigint;
+
+  const marketAddr = getAddress(deployment.yieldSwapMarket);
+  const settlementAddr = getAddress(deployment.settlementIndex);
+  const marketDeployed = marketAddr !== zeroAddress;
+  const settlementDeployed = settlementAddr !== zeroAddress;
+
+  let settlementLiquidity = 0n;
+  let insuranceFundBalance = 0n;
+  let collateralPriceUsd = 0n;
+  let oracleHeartbeat = 0n;
+  if (marketDeployed) {
+    settlementLiquidity = (await publicClient.readContract({
+      address: marketAddr,
+      abi: yieldSwapMarketAdminAbi,
+      functionName: "settlementLiquidity",
+    })) as bigint;
+    insuranceFundBalance = (await publicClient.readContract({
+      address: marketAddr,
+      abi: yieldSwapMarketAdminAbi,
+      functionName: "insuranceFundBalance",
+    })) as bigint;
+    collateralPriceUsd = (await publicClient.readContract({
+      address: marketAddr,
+      abi: yieldSwapMarketAdminAbi,
+      functionName: "collateralPriceUsd",
+    })) as bigint;
+    oracleHeartbeat = (await publicClient.readContract({
+      address: marketAddr,
+      abi: yieldSwapMarketAdminAbi,
+      functionName: "oracleHeartbeat",
+    })) as bigint;
+  }
 
   let signerLiYield = 0n;
   let signerAsset = 0n;
@@ -747,7 +840,7 @@ async function runStatus(args: ParsedArgs) {
     { key: "emergencyMode", value: String(emergencyMode) },
   ]);
 
-  console.log("Market");
+  console.log(marketDeployed ? "Market" : "Market (not deployed in manifest)");
   console.table([
     { key: "settlementLiquidity", value: formatUnits(settlementLiquidity, 18) },
     { key: "insuranceFundBalance", value: formatUnits(insuranceFundBalance, 18) },
@@ -763,9 +856,9 @@ async function runStatus(args: ParsedArgs) {
     ]);
   }
 
-  if (termId) {
+  if (termId && marketDeployed && settlementDeployed) {
     const rawTermMarket = (await publicClient.readContract({
-      address: getAddress(deployment.yieldSwapMarket),
+      address: marketAddr,
       abi: yieldSwapMarketAdminAbi,
       functionName: "termMarkets",
       args: [termId],
@@ -781,7 +874,7 @@ async function runStatus(args: ParsedArgs) {
       hasMarkRate: rawTermMarket[7],
     };
     const settlement = (await publicClient.readContract({
-      address: getAddress(deployment.settlementIndex),
+      address: settlementAddr,
       abi: settlementIndexAdminAbi,
       functionName: "getSettlement",
       args: [termId],
@@ -954,6 +1047,12 @@ async function main() {
       return;
     case "deploy":
       runDeploy(args);
+      return;
+    case "deploy-base":
+      runDeployBase(args);
+      return;
+    case "deploy-vault":
+      runDeployVault(args);
       return;
     case "sync-deployment":
       syncDeploymentManifest(flagValue(args, "from"), flagValue(args, "to"));

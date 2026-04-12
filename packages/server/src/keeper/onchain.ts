@@ -24,7 +24,9 @@ export type KeeperDeployment = {
   demoUser?: string;
   termLabel?: string;
   termId?: Hex;
+  /** Vault underlying asset; for Base deployments this matches `usdc`. */
   mockErc20: string;
+  usdc?: string;
   vault: string;
   settlementIndex: string;
   yieldSwapMarket: string;

@@ -3,13 +3,25 @@
 import "@rainbow-me/rainbowkit/styles.css";
 import { RainbowKitProvider, getDefaultConfig, lightTheme } from "@rainbow-me/rainbowkit";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { WagmiProvider } from "wagmi";
-import { mainnet, arbitrum, base, foundry } from "wagmi/chains";
+import { WagmiProvider, http } from "wagmi";
+import { mainnet, arbitrum, base, optimism, polygon, avalanche, bsc, linea, zkSync, polygonZkEvm, scroll, gnosis, foundry } from "wagmi/chains";
+
+import { SolanaWalletProvider } from "./solana-wallet-provider";
+
+// Support both Anvil default (31337) and MetaMask localhost default (1337)
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const localChain31337 = { ...foundry, name: "Local" } as any; // id: 31337
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const localChain1337 = { ...foundry, id: 1337, name: "Local" } as any;
 
 const config = getDefaultConfig({
   appName: "LiYield",
   projectId: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID || "liyield-demo",
-  chains: [foundry, mainnet, base, arbitrum],
+  chains: [base, mainnet, arbitrum, optimism, polygon, avalanche, bsc, linea, zkSync, polygonZkEvm, scroll, gnosis, localChain31337, localChain1337],
+  transports: {
+    [31337]: http("http://127.0.0.1:8545"),
+    [1337]: http("http://127.0.0.1:8545"),
+  },
   ssr: true,
 });
 
@@ -27,7 +39,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
             borderRadius: "medium",
           })}
         >
-          {children}
+          <SolanaWalletProvider>{children}</SolanaWalletProvider>
         </RainbowKitProvider>
       </QueryClientProvider>
     </WagmiProvider>

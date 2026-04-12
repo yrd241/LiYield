@@ -1,5 +1,6 @@
 import type { Address, Hex } from "viem";
 import deployment from "./generated/contracts.local.json";
+import baseDeployment from "./generated/contracts.base.json";
 
 export const demoDeployment = deployment as {
   chainId: number;
@@ -13,12 +14,29 @@ export const demoDeployment = deployment as {
   yieldSwapMarket: string;
 };
 
+export const baseContractDeployment = baseDeployment as {
+  chainId: number;
+  deployer: string;
+  termLabel: string;
+  termId: Hex;
+  usdc: string;
+  vault: string;
+  settlementIndex: string;
+  yieldSwapMarket: string;
+};
+
 export const termId = demoDeployment.termId;
 export const localChainId = demoDeployment.chainId;
 export const hasDemoDeployment =
   demoDeployment.mockErc20 !== "0x0000000000000000000000000000000000000000" &&
   demoDeployment.vault !== "0x0000000000000000000000000000000000000000" &&
   demoDeployment.yieldSwapMarket !== "0x0000000000000000000000000000000000000000";
+
+export const hasBaseDeployment =
+  baseContractDeployment.vault !== "0x0000000000000000000000000000000000000000";
+
+/** Vault address on Base mainnet (used for LiFi cross-chain deposits). */
+export const VAULT_BASE_ADDRESS: Address = baseContractDeployment.vault as Address;
 
 export const mockErc20Abi = [
   {
