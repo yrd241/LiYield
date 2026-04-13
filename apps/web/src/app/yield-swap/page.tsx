@@ -12,7 +12,6 @@ import { OpenPositionForm, QuotePanel, useOrderPanelState } from "../../componen
 import { PositionsList } from "../../components/PositionsList";
 import { TermReturnChart } from "../../components/TermReturnChart";
 import { TopNav } from "../../components/TopNav";
-import { WalletStatusPanel } from "../../components/WalletStatusPanel";
 import { fetchTradingTerms, type TradingTerm } from "../../lib/api";
 
 function SidebarSection({
@@ -136,10 +135,6 @@ export default function YieldSwapPage() {
               </div>
 
               <div className="flex flex-col gap-4">
-                <SidebarSection title="Wallet" description="Connection state and active chain." defaultOpen>
-                  <WalletStatusPanel />
-                </SidebarSection>
-
                 <SidebarSection title="Margin" description="Deposit and withdraw liYIELD collateral.">
                   <CollateralPanel />
                 </SidebarSection>

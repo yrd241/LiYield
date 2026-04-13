@@ -2,12 +2,12 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { ConnectButton } from "@rainbow-me/rainbowkit";
 import { clsx } from "clsx";
 
 import { useLocale } from "../lib/i18n/LocaleProvider";
 import { LanguageMenu } from "./LanguageMenu";
 import { Logo } from "./Logo";
-import { WalletControls } from "./WalletControls";
 
 function NavLink({ href, children }: { href: string; children: React.ReactNode }) {
   const pathname = usePathname();
@@ -51,10 +51,7 @@ export function TopNav() {
             </div>
           ) : null}
           <div className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-black/20 p-1 pl-2">
-            <span className="hidden text-[10px] font-medium uppercase tracking-wide text-white/45 sm:inline">
-              EVM
-            </span>
-            <WalletControls compact />
+            <ConnectButton showBalance={false} chainStatus="icon" />
           </div>
           <LanguageMenu />
         </div>
