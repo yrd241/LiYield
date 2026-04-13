@@ -484,7 +484,7 @@ contract LiYieldTest is Test {
         vm.prank(bob);
         market.updateMarkRate(nextTerm, 650);
 
-        (, , , uint256 markRateBps, , , bool isConfigured, bool hasMarkRate, ) = market.termMarkets(nextTerm);
+        (, , , int256 markRateBps, , , bool isConfigured, bool hasMarkRate, ) = market.termMarkets(nextTerm);
         assertTrue(isConfigured);
         assertTrue(hasMarkRate);
         assertEq(markRateBps, 625);
@@ -652,7 +652,7 @@ contract LiYieldTest is Test {
         vm.stopPrank();
 
         vm.prank(owner);
-        market.updateMarkRate(termId, quotedRateBps);
+        market.updateMarkRate(termId, int256(quotedRateBps));
 
         vm.prank(alice);
         market.closePosition(positionId);
@@ -927,7 +927,7 @@ contract LiYieldTest is Test {
 
         uint256 stressedMarkRate = 30_000;
         vm.prank(owner);
-        market.updateMarkRate(termId, stressedMarkRate);
+        market.updateMarkRate(termId, int256(stressedMarkRate));
 
         (int256 equity, uint256 marginRatioBps, bool isLiquidatable) =
             market.getAccountHealth(alice, termId);
@@ -951,7 +951,7 @@ contract LiYieldTest is Test {
         uint256 stressedMarkRate = 30_000;
         vm.startPrank(owner);
         market.updateCollateralPriceUsd(2e18);
-        market.updateMarkRate(termId, stressedMarkRate);
+        market.updateMarkRate(termId, int256(stressedMarkRate));
         vm.stopPrank();
 
         (int256 equity, uint256 marginRatioBps, bool isLiquidatable) =
@@ -994,7 +994,7 @@ contract LiYieldTest is Test {
 
         uint256 stressedMarkRate = 30_000;
         vm.prank(owner);
-        market.updateMarkRate(termId, stressedMarkRate);
+        market.updateMarkRate(termId, int256(stressedMarkRate));
 
         uint256 bobBalanceBefore = vault.balanceOf(bob);
         vm.prank(bob);
@@ -1021,7 +1021,7 @@ contract LiYieldTest is Test {
         vm.stopPrank();
 
         vm.prank(owner);
-        market.updateMarkRate(termId, quotedRateBps);
+        market.updateMarkRate(termId, int256(quotedRateBps));
 
         vm.expectRevert(YieldSwapMarket.PositionNotLiquidatable.selector);
         vm.prank(bob);

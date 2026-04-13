@@ -257,7 +257,7 @@ const yieldSwapMarketAdminAbi = [
     stateMutability: "nonpayable",
     inputs: [
       { name: "termId", type: "bytes32" },
-      { name: "markRateBps", type: "uint256" },
+      { name: "markRateBps", type: "int256" },
     ],
     outputs: [],
   },
@@ -347,11 +347,12 @@ const yieldSwapMarketAdminAbi = [
       { name: "baseRateBps", type: "uint256" },
       { name: "rateScalarBps", type: "uint256" },
       { name: "maturityTimestamp", type: "uint256" },
-      { name: "markRateBps", type: "uint256" },
+      { name: "markRateBps", type: "int256" },
       { name: "longOpenInterest", type: "uint256" },
       { name: "shortOpenInterest", type: "uint256" },
       { name: "isConfigured", type: "bool" },
       { name: "hasMarkRate", type: "bool" },
+      { name: "durationSeconds", type: "uint256" },
     ],
   },
 ] as const;
@@ -862,7 +863,7 @@ async function runStatus(args: ParsedArgs) {
       abi: yieldSwapMarketAdminAbi,
       functionName: "termMarkets",
       args: [termId],
-    })) as unknown as readonly [bigint, bigint, bigint, bigint, bigint, bigint, boolean, boolean];
+    })) as unknown as readonly [bigint, bigint, bigint, bigint, bigint, bigint, boolean, boolean, bigint];
     const termMarket = {
       baseRateBps: rawTermMarket[0],
       rateScalarBps: rawTermMarket[1],

@@ -125,3 +125,52 @@ test("oracle report store persists market oracle states and filters by term", as
   assert.equal(states[0].update.markRateBps, 720);
   assert.equal(states[0].termId, "TERM-A");
 });
+
+test("oracle report store filters market oracle states by computed_at window", async () => {
+  const options = await storeOptions();
+  await appendMarketOracleState(
+    {
+      computedAt: "2026-04-08T00:00:00.000Z",
+      etfId: "liyield-core",
+      termId: "TERM-A",
+      baseRateBps: 700,
+      baseRateSource: "weighted-selected-apy7d",
+      collateralPriceUsd: 1.02,
+      collateralPriceUsdAtomic: "1020000000000000000",
+      markRateBps: 720,
+      markRateSource: "weighted-selected-apy7d",
+      collateralPriceSource: "index-price",
+    },
+    [],
+    options
+  );
+  await appendMarketOracleState(
+    {
+      computedAt: "2026-04-08T02:00:00.000Z",
+      etfId: "liyield-core",
+      termId: "TERM-A",
+      baseRateBps: 710,
+      baseRateSource: "weighted-selected-apy7d",
+      collateralPriceUsd: 1.03,
+      collateralPriceUsdAtomic: "1030000000000000000",
+      markRateBps: 730,
+      markRateSource: "weighted-selected-apy7d",
+      collateralPriceSource: "index-price",
+    },
+    [],
+    options
+  );
+
+  const states = await readMarketOracleStates(
+    {
+      termId: "TERM-A",
+      computedAfter: "2026-04-08T01:00:00.000Z",
+      computedBefore: "2026-04-08T03:00:00.000Z",
+    },
+    options
+  );
+
+  assert.equal(states.length, 1);
+  assert.equal(states[0].update.markRateBps, 730);
+  assert.equal(states[0].update.computedAt, "2026-04-08T02:00:00.000Z");
+});

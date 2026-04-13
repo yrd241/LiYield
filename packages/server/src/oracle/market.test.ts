@@ -161,6 +161,54 @@ test("buildMarketOracleUpdate falls back to active term base rate when NAV histo
   assert.equal(update.collateralPriceUsdAtomic, "980000000000000000");
 });
 
+test("buildMarketOracleUpdate keeps base rate positive but allows a negative mark rate from NAV lookback", async () => {
+  const termStore = await termStoreOptions();
+  const snapshotStore = await snapshotStoreOptions();
+  await replaceManagedTerms(
+    [
+      {
+        termId: "TERM-7D-NEG",
+        sequence: 6,
+        durationDays: 7,
+        baseRateBps: 575,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-10T00:00:00.000Z",
+        maturityAt: "2026-04-17T00:00:00.000Z",
+        createdAt: "2026-04-10T00:00:00.000Z",
+        source: "scheduler",
+      },
+    ],
+    termStore
+  );
+  await writeSnapshot(snapshot([weightedVault("cash", 10_000, 4.5)], 0.999), snapshotStore);
+  await appendPriceHistory(
+    {
+      etfId: "liyield-core",
+      timestamp: "2026-04-04T00:00:00.000Z",
+      priceUsd: 1,
+      navUsd: 80,
+      totalShares: 80,
+    },
+    snapshotStore
+  );
+
+  const update = await buildMarketOracleUpdate(
+    "liyield-core",
+    {},
+    {
+      now: () => new Date("2026-04-11T00:00:00.000Z"),
+      termStore,
+      snapshotStore,
+    }
+  );
+
+  assert.equal(update.termId, "TERM-7D-NEG");
+  assert.equal(update.baseRateBps, 575);
+  assert.equal(update.baseRateSource, "active-term-base-rate");
+  assert.equal(update.markRateBps, -522);
+  assert.equal(update.markRateSource, "nav-lookback-return");
+});
+
 test("buildMarketOracleUpdates returns both active and upcoming managed terms when termId is omitted", async () => {
   const termStore = await termStoreOptions();
   const snapshotStore = await snapshotStoreOptions();

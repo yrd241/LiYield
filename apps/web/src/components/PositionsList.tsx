@@ -128,20 +128,20 @@ export function PositionsList() {
     query: { enabled: isConnected && hasDemoDeployment },
   });
 
-  async function settle(positionId: bigint) {
-    await writeContractAsync({
-      ...contracts.yieldSwapMarket,
-      functionName: "settlePosition",
-      args: [positionId],
-    });
-  }
-
   async function liquidate(positionId: bigint, closeNotional: bigint) {
     if (closeNotional <= ZERO) return;
     await writeContractAsync({
       ...contracts.yieldSwapMarket,
       functionName: "liquidatePosition",
       args: [positionId, closeNotional],
+    });
+  }
+
+  async function close(positionId: bigint) {
+    await writeContractAsync({
+      ...contracts.yieldSwapMarket,
+      functionName: "closePosition",
+      args: [positionId],
     });
   }
 
@@ -153,16 +153,17 @@ export function PositionsList() {
       </div>
 
       <div className="mt-5 overflow-x-auto rounded-2xl border border-white/10">
-        <div className="grid min-w-[1010px] grid-cols-[56px_132px_52px_84px_84px_92px_92px_104px_120px_164px] bg-white/5 px-3 py-3 text-[11px] font-medium text-white/60">
+        <div className="grid grid-cols-[44px_minmax(120px,1.3fr)_68px_72px_72px_84px_84px_96px_104px_84px_120px] bg-white/5 px-3 py-3 text-[10px] font-medium uppercase tracking-[0.12em] text-white/50">
           <div>ID</div>
           <div>Term</div>
-          <div>Side</div>
+          <div className="text-center">Side</div>
           <div className="text-right">Size</div>
           <div className="text-right">Margin</div>
           <div className="text-right">Fixed</div>
           <div className="text-right">Mark</div>
           <div className="text-right">PnL (USD)</div>
           <div className="text-right">PnL (LY)</div>
+          <div className="text-center">Health</div>
           <div className="text-right">Actions</div>
         </div>
         <div className="divide-y divide-white/10">
@@ -197,89 +198,107 @@ export function PositionsList() {
                 : Number(formatUnits((unrealizedPnl * collateralPriceUsd) / 10n ** 18n, 18));
 
             return (
-            <div
-              key={position.id.toString()}
-              className="grid min-w-[1010px] grid-cols-[56px_132px_52px_84px_84px_92px_92px_104px_120px_164px] items-center px-3 py-3 text-sm"
-            >
-              <div className="text-white">#{position.id.toString()}</div>
-              <div className="truncate text-white/80">
-                {termMetaByHex.get(position.termId.toLowerCase())?.label ?? "Unknown Term"}
-              </div>
-              <div className="text-white/80">{position.side === 0 ? "Long" : "Short"}</div>
-              <div className="text-right text-white/80">{toToken(position.notional)}</div>
-              <div className="text-right text-white/80">{toToken(position.collateralAmount)}</div>
-              <div className="text-right text-white/80">{formatAnnualizedReturnFromBps(Number(position.fixedRateBps))}</div>
-              <div className="text-right text-white/80">
-                {termMarket ? formatAnnualizedReturnFromBps(Number(termMarket[3])) : "—"}
-              </div>
               <div
-                className={`text-right ${
-                  unrealizedPnlUsd === undefined
-                    ? "text-white/50"
-                    : unrealizedPnlUsd > 0
-                      ? "text-emerald-300"
-                      : unrealizedPnlUsd < 0
-                        ? "text-rose-300"
-                        : "text-white/70"
-                }`}
+                key={position.id.toString()}
+                className="grid grid-cols-[44px_minmax(120px,1.3fr)_68px_72px_72px_84px_84px_96px_104px_84px_120px] items-center px-3 py-3 text-[13px]"
               >
-                {unrealizedPnlUsd === undefined ? "—" : formatUsd(unrealizedPnlUsd)}
-              </div>
-              <div
-                className={`text-right ${
-                  unrealizedPnl === undefined
-                    ? "text-white/50"
-                    : unrealizedPnl > ZERO
-                      ? "text-emerald-300"
-                      : unrealizedPnl < ZERO
-                        ? "text-rose-300"
-                        : "text-white/70"
-                }`}
-              >
-                {unrealizedPnl === undefined ? "—" : `${toSignedToken(unrealizedPnl)} LY`}
-              </div>
-              <div className="flex flex-col items-end gap-2 text-right">
-                <div className="text-[10px] leading-tight text-white/45">
-                  {healthResult ? formatPct(Number(healthResult[1]) / 100) : "—"}
-                  {" · "}
-                  {healthResult?.[2] ? "liq" : "ok"}
-                </div>
-                {position.settled ? (
-                  <span className="text-xs text-emerald-300">Settled</span>
-                ) : (
-                  <div className="flex items-center justify-end gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => settle(position.id)}
-                      disabled={isPending}
-                      className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white ring-1 ring-white/10 disabled:opacity-40"
-                    >
-                      Settle
-                    </button>
-                    <input
-                      value={liquidationInput}
-                      onChange={(event) =>
-                        setLiquidationInputs((current) => ({
-                          ...current,
-                          [position.id.toString()]: event.target.value,
-                        }))
-                      }
-                      placeholder="size"
-                      className="w-14 rounded-full border border-white/10 bg-black/30 px-2.5 py-1 text-[11px] text-white outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => liquidate(position.id, closeNotional)}
-                      disabled={isPending || closeNotional <= ZERO}
-                      className="rounded-full bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-200 ring-1 ring-rose-400/20 disabled:opacity-40"
-                    >
-                      Liq
-                    </button>
+                <div className="font-medium text-white">#{position.id.toString()}</div>
+                <div className="min-w-0">
+                  <div className="truncate text-white/85">
+                    {termMetaByHex.get(position.termId.toLowerCase())?.label ?? "Unknown Term"}
                   </div>
-                )}
+                </div>
+                <div className="flex justify-center">
+                  <span
+                    className={`inline-flex rounded-full px-2 py-1 text-[10px] font-semibold ${
+                      position.side === 0 ? "bg-emerald-500/12 text-emerald-200" : "bg-rose-500/12 text-rose-200"
+                    }`}
+                  >
+                    {position.side === 0 ? "Long" : "Short"}
+                  </span>
+                </div>
+                <div className="text-right text-white/80">{toToken(position.notional)}</div>
+                <div className="text-right text-white/80">{toToken(position.collateralAmount)}</div>
+                <div className="text-right text-white/80">{formatAnnualizedReturnFromBps(Number(position.fixedRateBps))}</div>
+                <div className="text-right text-white/80">
+                  {termMarket ? formatAnnualizedReturnFromBps(Number(termMarket[3])) : "—"}
+                </div>
+                <div
+                  className={`text-right ${
+                    unrealizedPnlUsd === undefined
+                      ? "text-white/50"
+                      : unrealizedPnlUsd > 0
+                        ? "text-emerald-300"
+                        : unrealizedPnlUsd < 0
+                          ? "text-rose-300"
+                          : "text-white/70"
+                  }`}
+                >
+                  {unrealizedPnlUsd === undefined ? "—" : formatUsd(unrealizedPnlUsd)}
+                </div>
+                <div
+                  className={`text-right ${
+                    unrealizedPnl === undefined
+                      ? "text-white/50"
+                      : unrealizedPnl > ZERO
+                        ? "text-emerald-300"
+                        : unrealizedPnl < ZERO
+                          ? "text-rose-300"
+                          : "text-white/70"
+                  }`}
+                >
+                  {unrealizedPnl === undefined ? "—" : `${toSignedToken(unrealizedPnl)} LY`}
+                </div>
+                <div className="flex flex-col items-center gap-1">
+                  <span
+                    className={`inline-flex rounded-full px-2 py-1 text-[10px] font-semibold ${
+                      healthResult?.[2]
+                        ? "bg-rose-500/12 text-rose-200"
+                        : "bg-emerald-500/12 text-emerald-200"
+                    }`}
+                  >
+                    {healthResult?.[2] ? "Liq" : "Safe"}
+                  </span>
+                  <span className="text-[11px] text-white/45">
+                    {healthResult ? formatPct(Number(healthResult[1]) / 100) : "—"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => close(position.id)}
+                    disabled={isPending}
+                    className="rounded-full bg-white/10 px-2 py-1 text-[10px] font-semibold text-white ring-1 ring-white/10 disabled:opacity-40"
+                  >
+                    Close
+                  </button>
+                  {healthResult?.[2] ? (
+                    <>
+                      <input
+                        value={liquidationInput}
+                        onChange={(event) =>
+                          setLiquidationInputs((current) => ({
+                            ...current,
+                            [position.id.toString()]: event.target.value,
+                          }))
+                        }
+                        placeholder="size"
+                        className="w-12 rounded-full border border-white/10 bg-black/30 px-2 py-1 text-[10px] text-white outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => liquidate(position.id, closeNotional)}
+                        disabled={isPending || closeNotional <= ZERO}
+                        className="rounded-full bg-rose-500/15 px-2 py-1 text-[10px] font-semibold text-rose-200 ring-1 ring-rose-400/20 disabled:opacity-40"
+                      >
+                        Liq
+                      </button>
+                    </>
+                  ) : null}
+                </div>
               </div>
-            </div>
-          )})}
+            );
+          })}
           {mine.length === 0 ? (
             <div className="px-4 py-8 text-sm text-white/60">No positions found for the connected wallet yet.</div>
           ) : null}

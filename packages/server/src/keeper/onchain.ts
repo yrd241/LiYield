@@ -15,7 +15,7 @@ import {
   type Hex,
   type Transport,
 } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
+import { nonceManager, privateKeyToAccount } from "viem/accounts";
 
 import { rpcUrlForChain, serverConfig } from "../config.js";
 import { defineLocalChain } from "./chain.js";
@@ -207,7 +207,7 @@ export function keeperAccount() {
   const pk = serverConfig.keeperPrivateKey.startsWith("0x")
     ? (serverConfig.keeperPrivateKey as Hex)
     : (`0x${serverConfig.keeperPrivateKey}` as Hex);
-  return privateKeyToAccount(pk);
+  return privateKeyToAccount(pk, { nonceManager });
 }
 
 export function keeperExecutorAddress(): Address {

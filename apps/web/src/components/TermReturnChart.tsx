@@ -1,11 +1,12 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Activity, CalendarDays, Dot } from "lucide-react";
 
 import { Card } from "./Card";
-import { fetchTermApyCurve, type TradingTerm } from "../lib/api";
+import { fetchTermApyCurve, type TermCurveWindow, type TradingTerm } from "../lib/api";
 import { formatAnnualizedReturnFromBps, formatUsd } from "../lib/format";
 
 function formatPointTime(input: string) {
@@ -29,9 +30,11 @@ export function TermReturnChart({
   termOptions: TradingTerm[];
   onSelectTerm: (termId: string) => void;
 }) {
+  const [window, setWindow] = useState<TermCurveWindow>("24h");
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const curveQuery = useQuery({
-    queryKey: ["term-apy-curve", term?.termId],
-    queryFn: () => fetchTermApyCurve(term!.termId, 96),
+    queryKey: ["term-apy-curve", term?.termId, window],
+    queryFn: () => fetchTermApyCurve(term!.termId, { limit: 400, window }),
     enabled: Boolean(term?.termId),
     refetchInterval: 60_000,
   });
@@ -40,9 +43,9 @@ export function TermReturnChart({
     const points = curveQuery.data?.points ?? [];
     if (points.length === 0) return null;
 
-    const width = 880;
+    const width = 1000;
     const height = 250;
-    const padX = 18;
+    const padX = 10;
     const padY = 20;
     const values = points.map((point) => point.markRateBps / 100);
     const min = Math.min(...values);
@@ -57,16 +60,34 @@ export function TermReturnChart({
       })
       .join(" ");
 
+    const plottedPoints = points.map((point, index) => ({
+      ...point,
+      x: padX + (index / Math.max(points.length - 1, 1)) * (width - padX * 2),
+      y: height - padY - ((point.markRateBps / 100 - min) / range) * (height - padY * 2),
+    }));
+
     return {
       width,
       height,
       polyline,
+      points: plottedPoints,
       min,
       max,
       first: points[0],
       last: points[points.length - 1],
     };
   }, [curveQuery.data]);
+
+  const hoveredPoint = chart && hoveredIndex !== null ? chart.points[hoveredIndex] ?? null : null;
+
+  function handleChartMove(event: ReactMouseEvent<SVGSVGElement>) {
+    if (!chart || chart.points.length === 0) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const ratio = bounds.width > 0 ? (event.clientX - bounds.left) / bounds.width : 0;
+    const clampedRatio = Math.min(1, Math.max(0, ratio));
+    const index = Math.round(clampedRatio * Math.max(chart.points.length - 1, 0));
+    setHoveredIndex(index);
+  }
 
   return (
     <Card className="relative min-w-0 w-full self-start overflow-hidden p-0">
@@ -92,7 +113,26 @@ export function TermReturnChart({
           </div>
 
           <div className="min-w-[220px] lg:min-w-[240px]">
-            <div className="text-[11px] uppercase tracking-[0.18em] text-white/45">Terms</div>
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-[11px] uppercase tracking-[0.18em] text-white/45">Terms</div>
+              <div className="inline-flex rounded-full border border-white/10 bg-white/[0.04] p-1">
+                {(["1h", "6h", "24h", "7d"] as const).map((item) => {
+                  const selected = item === window;
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => setWindow(item)}
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-medium uppercase tracking-[0.14em] transition ${
+                        selected ? "bg-white text-slate-950" : "text-white/55 hover:text-white"
+                      }`}
+                    >
+                      {item}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             <div className="mt-2 flex flex-wrap justify-end gap-2">
               {termOptions.map((item) => {
                 const selected = item.termId === term?.termId;
@@ -141,35 +181,87 @@ export function TermReturnChart({
 
         {chart ? (
           <>
-            <svg viewBox={`0 0 ${chart.width} ${chart.height}`} className="h-64 w-full">
-              <defs>
-                <linearGradient id="term-return-line" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#f97316" />
-                  <stop offset="50%" stopColor="#facc15" />
-                  <stop offset="100%" stopColor="#38bdf8" />
-                </linearGradient>
-                <linearGradient id="term-return-fill" x1="0%" y1="0%" x2="0%" y2="100%">
-                  <stop offset="0%" stopColor="rgba(250,204,21,0.28)" />
-                  <stop offset="100%" stopColor="rgba(250,204,21,0.01)" />
-                </linearGradient>
-              </defs>
-              <rect x="0" y="0" width={chart.width} height={chart.height} rx="18" fill="rgba(255,255,255,0.02)" />
-              <line x1="18" y1="20" x2="18" y2="230" stroke="rgba(255,255,255,0.08)" />
-              <line x1="18" y1="230" x2="862" y2="230" stroke="rgba(255,255,255,0.08)" />
-              <polyline
-                fill="none"
-                stroke="url(#term-return-line)"
-                strokeWidth="4"
-                strokeLinejoin="round"
-                strokeLinecap="round"
-                points={chart.polyline}
-              />
-            </svg>
+            <div className="relative">
+              <svg
+                viewBox={`0 0 ${chart.width} ${chart.height}`}
+                preserveAspectRatio="none"
+                className="h-64 w-full"
+                onMouseMove={handleChartMove}
+                onMouseLeave={() => setHoveredIndex(null)}
+              >
+                <defs>
+                  <linearGradient id="term-return-line" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#f97316" />
+                    <stop offset="50%" stopColor="#facc15" />
+                    <stop offset="100%" stopColor="#38bdf8" />
+                  </linearGradient>
+                  <linearGradient id="term-return-fill" x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" stopColor="rgba(250,204,21,0.28)" />
+                    <stop offset="100%" stopColor="rgba(250,204,21,0.01)" />
+                  </linearGradient>
+                </defs>
+                <rect x="0" y="0" width={chart.width} height={chart.height} rx="18" fill="rgba(255,255,255,0.02)" />
+                <line x1="10" y1="20" x2="10" y2="230" stroke="rgba(255,255,255,0.08)" />
+                <line x1="10" y1="230" x2="990" y2="230" stroke="rgba(255,255,255,0.08)" />
+                <polyline
+                  fill="none"
+                  stroke="url(#term-return-line)"
+                  strokeWidth="4"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  points={chart.polyline}
+                />
+                {hoveredPoint ? (
+                  <>
+                    <line
+                      x1={hoveredPoint.x}
+                      y1="20"
+                      x2={hoveredPoint.x}
+                      y2="230"
+                      stroke="rgba(255,255,255,0.28)"
+                      strokeDasharray="4 4"
+                    />
+                    <line
+                      x1="10"
+                      y1={hoveredPoint.y}
+                      x2="990"
+                      y2={hoveredPoint.y}
+                      stroke="rgba(255,255,255,0.18)"
+                      strokeDasharray="4 4"
+                    />
+                    <circle cx={hoveredPoint.x} cy={hoveredPoint.y} r="5" fill="#ffffff" fillOpacity="0.95" />
+                    <circle cx={hoveredPoint.x} cy={hoveredPoint.y} r="8" fill="#ffffff" fillOpacity="0.12" />
+                  </>
+                ) : null}
+              </svg>
+              {hoveredPoint ? (
+                <>
+                  <div
+                    className="pointer-events-none absolute -translate-y-1/2 rounded-full border border-white/10 bg-slate-950/85 px-2 py-1 text-[11px] font-medium text-white/85"
+                    style={{
+                      left: 4,
+                      top: `${(hoveredPoint.y / chart.height) * 100}%`,
+                    }}
+                  >
+                    {formatAnnualizedReturnFromBps(hoveredPoint.markRateBps)}
+                  </div>
+                  <div
+                    className="pointer-events-none absolute -translate-x-1/2 rounded-full border border-white/10 bg-slate-950/85 px-2 py-1 text-[11px] font-medium text-white/85"
+                    style={{
+                      left: `${(hoveredPoint.x / chart.width) * 100}%`,
+                      bottom: 6,
+                    }}
+                  >
+                    {formatPointTime(hoveredPoint.computedAt)}
+                  </div>
+                </>
+              ) : null}
+            </div>
 
             <div className="mt-3 flex items-center justify-between text-xs text-white/45">
               <span>{formatPointTime(chart.first.computedAt)}</span>
               <span>
-                Range {chart.min.toFixed(2)}% - {chart.max.toFixed(2)}%
+                {window.toUpperCase()} range {chart.min.toFixed(2)}% - {chart.max.toFixed(2)}%
               </span>
               <span>{formatPointTime(chart.last.computedAt)}</span>
             </div>

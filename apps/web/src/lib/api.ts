@@ -169,6 +169,8 @@ export type TermApyCurveSnapshot = {
   } | null;
 };
 
+export type TermCurveWindow = "1h" | "6h" | "24h" | "7d";
+
 export async function fetchIndex(mode: IndexWeightMode, etfId = "liyield-core"): Promise<IndexSnapshot> {
   const url = new URL("/api/index", env.apiBase);
   url.searchParams.set("mode", mode);
@@ -208,10 +210,16 @@ export async function fetchTermStatus(termId: string): Promise<TermStatusSnapsho
   return (await res.json()) as TermStatusSnapshot;
 }
 
-export async function fetchTermApyCurve(termId: string, limit = 72): Promise<TermApyCurveSnapshot> {
+export async function fetchTermApyCurve(
+  termId: string,
+  options: { limit?: number; window?: TermCurveWindow } = {}
+): Promise<TermApyCurveSnapshot> {
   const url = new URL("/api/oracle/term-apy-curve", env.apiBase);
   url.searchParams.set("termId", termId);
-  url.searchParams.set("limit", String(limit));
+  url.searchParams.set("limit", String(options.limit ?? 72));
+  if (options.window) {
+    url.searchParams.set("window", options.window);
+  }
   const res = await fetch(url.toString(), { cache: "no-store" });
   if (!res.ok) throw new Error(`API ${res.status}`);
   return (await res.json()) as TermApyCurveSnapshot;

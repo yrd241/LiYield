@@ -285,7 +285,12 @@ export async function freezeTermEndAnchor(
 
 export async function buildTermApyCurve(
   termId: string,
-  deps: Pick<OracleSettlementDeps, "reportStore"> & { limit?: number; latestPoint?: TermApyCurvePoint | null } = {}
+  deps: Pick<OracleSettlementDeps, "reportStore"> & {
+    limit?: number;
+    latestPoint?: TermApyCurvePoint | null;
+    computedAfter?: string;
+    computedBefore?: string;
+  } = {}
 ): Promise<{
   termId: string;
   points: TermApyCurvePoint[];
@@ -298,7 +303,15 @@ export async function buildTermApyCurve(
     settledAt: string | null;
   } | null;
 }> {
-  const states = await readMarketOracleStates({ termId, limit: deps.limit ?? 10_000 }, deps.reportStore);
+  const states = await readMarketOracleStates(
+    {
+      termId,
+      limit: deps.limit ?? 10_000,
+      computedAfter: deps.computedAfter,
+      computedBefore: deps.computedBefore,
+    },
+    deps.reportStore
+  );
   const storedPoints = states
     .slice()
     .reverse()

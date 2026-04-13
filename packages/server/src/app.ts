@@ -84,6 +84,22 @@ import { configureManagedTermOnchain } from "./terms/onchain.js";
 const modeSchema = z.enum(["strategy", "equal"]).optional().default("strategy");
 const etfIdSchema = z.string().min(1).optional().default(defaultEtfId);
 const earnVaultSortSchema = z.enum(["apy", "tvl"]).optional();
+const termCurveWindowSchema = z.enum(["1h", "6h", "24h", "7d"]).optional();
+
+function resolveTermCurveWindow(window: z.infer<typeof termCurveWindowSchema>): number | null {
+  switch (window) {
+    case "1h":
+      return 60 * 60 * 1000;
+    case "6h":
+      return 6 * 60 * 60 * 1000;
+    case "24h":
+      return 24 * 60 * 60 * 1000;
+    case "7d":
+      return 7 * 24 * 60 * 60 * 1000;
+    default:
+      return null;
+  }
+}
 
 function deriveTermName(maturityAt: string): string {
   const date = new Date(maturityAt);
@@ -650,7 +666,13 @@ export function createApp(deps: AppDeps = {}): Hono {
     if (!termId) {
       return c.json({ error: "termId is required" }, 400);
     }
+    const window = termCurveWindowSchema.parse(c.req.query("window") ?? undefined);
     const limit = Math.max(0, Number(c.req.query("limit")) || 200);
+    const computedAfter = (() => {
+      const windowMs = resolveTermCurveWindow(window);
+      if (windowMs === null) return undefined;
+      return new Date(Date.now() - windowMs).toISOString();
+    })();
     const latestPoint = await buildMarketOracleUpdate(defaultEtfId, { termId }, {
       snapshotStore: deps.snapshotStore,
       termStore: deps.termStore,
@@ -666,6 +688,7 @@ export function createApp(deps: AppDeps = {}): Hono {
     const curve = await buildTermApyCurve(termId, {
       reportStore: deps.oracleReportStore,
       limit,
+      computedAfter,
       latestPoint,
     });
     return c.json(curve);

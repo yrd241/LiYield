@@ -40,7 +40,7 @@ contract YieldSwapMarket is AccessControl {
         uint256 baseRateBps;
         uint256 rateScalarBps;
         uint256 maturityTimestamp;
-        uint256 markRateBps;
+        int256 markRateBps;
         uint256 longOpenInterest;
         uint256 shortOpenInterest;
         bool isConfigured;
@@ -119,7 +119,7 @@ contract YieldSwapMarket is AccessControl {
         uint256 rateScalarBps,
         uint256 maturityTimestamp
     );
-    event MarkRateUpdated(bytes32 indexed termId, uint256 markRateBps);
+    event MarkRateUpdated(bytes32 indexed termId, int256 markRateBps);
     event RiskParametersUpdated(
         uint256 initialMarginBps,
         uint256 maintenanceMarginBps,
@@ -153,7 +153,7 @@ contract YieldSwapMarket is AccessControl {
         uint256 indexed positionId,
         address indexed liquidator,
         uint256 closedNotional,
-        uint256 markRateBps,
+        int256 markRateBps,
         int256 pnl,
         uint256 penaltyAmount,
         uint256 remainingNotional
@@ -162,7 +162,7 @@ contract YieldSwapMarket is AccessControl {
         uint256 indexed positionId,
         address indexed user,
         uint256 closedNotional,
-        uint256 markRateBps,
+        int256 markRateBps,
         int256 pnl,
         uint256 remainingNotional
     );
@@ -352,7 +352,7 @@ contract YieldSwapMarket is AccessControl {
         _configureTerm(termId, baseRateBps, rateScalarBps, maturityTimestamp);
     }
 
-    function updateMarkRate(bytes32 termId, uint256 markRateBps) external onlyRole(MARK_RATE_ORACLE_ROLE) {
+    function updateMarkRate(bytes32 termId, int256 markRateBps) external onlyRole(MARK_RATE_ORACLE_ROLE) {
         TermMarket storage termMarket = termMarkets[termId];
         if (!termMarket.isConfigured) {
             revert TermNotConfigured();
@@ -500,7 +500,7 @@ contract YieldSwapMarket is AccessControl {
         }
 
         TermMarket storage termMarket = termMarkets[position.termId];
-        uint256 markRateBps = termMarket.markRateBps;
+        int256 markRateBps = termMarket.markRateBps;
         uint256 collateralShare = (position.collateralAmount * closeNotional) / position.notional;
         int256 signedPnl = _getMarkedPnlForSlice(position, markRateBps, closeNotional);
         _applyLiquidationPnl(position.owner, signedPnl);
@@ -678,7 +678,7 @@ contract YieldSwapMarket is AccessControl {
         );
     }
 
-    function _getMarkedPnl(Position storage position, uint256 markRateBps) internal view returns (int256) {
+    function _getMarkedPnl(Position storage position, int256 markRateBps) internal view returns (int256) {
         return _getMarkedPnlForSlice(position, markRateBps, position.notional);
     }
 
@@ -764,14 +764,14 @@ contract YieldSwapMarket is AccessControl {
 
     function _getMarkedPnlForSlice(
         Position storage position,
-        uint256 markRateBps,
+        int256 markRateBps,
         uint256 sliceNotional
     ) internal view returns (int256) {
         int256 rateDelta;
         if (position.side == Side.LongYield) {
-            rateDelta = int256(markRateBps) - int256(position.fixedRateBps);
+            rateDelta = markRateBps - int256(position.fixedRateBps);
         } else {
-            rateDelta = int256(position.fixedRateBps) - int256(markRateBps);
+            rateDelta = int256(position.fixedRateBps) - markRateBps;
         }
 
         uint256 pnlMagnitude = _scaledPnlMagnitude(
@@ -898,7 +898,7 @@ contract YieldSwapMarket is AccessControl {
         }
         _requireFreshOracleData(position.termId);
 
-        uint256 markRateBps = termMarket.markRateBps;
+        int256 markRateBps = termMarket.markRateBps;
         uint256 collateralShare = (position.collateralAmount * closeNotional) / position.notional;
         uint256 remainingLockedCollateral = lockedCollateral[position.owner] - collateralShare;
         uint256 feeAmount = (closeNotional * closePositionFeeBps) / BPS;

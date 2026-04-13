@@ -476,6 +476,83 @@ test("GET /api/oracle/term-apy-curve returns indicative APY points and summary",
   assert.equal(body.summary.settlementStatus, "untracked");
 });
 
+test("GET /api/oracle/term-apy-curve filters points by window", async () => {
+  const stores = await tempStorePaths();
+  const now = Date.now();
+  const withinWindow = new Date(now - 30 * 60 * 1000).toISOString();
+  const outsideWindow = new Date(now - 2 * 60 * 60 * 1000).toISOString();
+  const snapshotAt = new Date(now).toISOString();
+  const maturityAt = new Date(now + 6 * 24 * 60 * 60 * 1000).toISOString();
+  await replaceManagedTerms(
+    [
+      {
+        termId: "TERM-7D-001",
+        sequence: 1,
+        durationDays: 7,
+        baseRateBps: 725,
+        rateScalarBps: 1000,
+        startsAt: new Date(now - 24 * 60 * 60 * 1000).toISOString(),
+        maturityAt,
+        createdAt: new Date(now - 24 * 60 * 60 * 1000).toISOString(),
+        source: "scheduler",
+      },
+    ],
+    stores.termStore
+  );
+  await writeSnapshot(
+    {
+      ...snapshot(),
+      computedAt: snapshotAt,
+      priceUsd: 1.02,
+    },
+    stores.snapshotStore
+  );
+  await appendMarketOracleState(
+    {
+      computedAt: outsideWindow,
+      etfId: "liyield-core",
+      termId: "TERM-7D-001",
+      baseRateBps: 720,
+      baseRateSource: "weighted-selected-apy7d",
+      collateralPriceUsd: 1.01,
+      collateralPriceUsdAtomic: "1010000000000000000",
+      markRateBps: 720,
+      markRateSource: "weighted-selected-apy7d",
+      collateralPriceSource: "index-price",
+    },
+    [],
+    stores.oracleReportStore
+  );
+  await appendMarketOracleState(
+    {
+      computedAt: withinWindow,
+      etfId: "liyield-core",
+      termId: "TERM-7D-001",
+      baseRateBps: 725,
+      baseRateSource: "weighted-selected-apy7d",
+      collateralPriceUsd: 1.02,
+      collateralPriceUsdAtomic: "1020000000000000000",
+      markRateBps: 725,
+      markRateSource: "weighted-selected-apy7d",
+      collateralPriceSource: "index-price",
+    },
+    [],
+    stores.oracleReportStore
+  );
+
+  const res = await createApp(stores).request("/api/oracle/term-apy-curve?termId=TERM-7D-001&window=1h");
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as {
+    points: Array<{ computedAt: string; markRateBps: number }>;
+    latestPoint: { computedAt: string; markRateBps: number } | null;
+    summary: { pointCount: number };
+  };
+  assert.ok(body.points.length >= 1);
+  assert.ok(body.points.some((point) => point.computedAt === withinWindow && point.markRateBps === 725));
+  assert.ok(body.points.every((point) => new Date(point.computedAt).getTime() >= now - 60 * 60 * 1000));
+  assert.ok(body.summary.pointCount >= 1);
+});
+
 test("GET /api/oracle/term-status returns latest market point and settlement summary", async () => {
   const stores = await tempStorePaths();
   await replaceManagedTerms(

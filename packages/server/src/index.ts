@@ -90,19 +90,37 @@ startOracleScheduler(async () => {
 });
 startMarketOracleScheduler(async () => {
   for (const etf of listEtfs()) {
-    await runMarketOracleCycle(
-      etf.id,
-      {
-        publish: serverConfig.marketOracleAutoPublishEnabled,
-      },
-      {
-        publisher: {
-          configureTerm: configureManagedTermOnchain,
-          updateMarkRate: updateMarketMarkRateOnchain,
-          updateCollateralPriceUsd: updateCollateralPriceUsdOnchain,
+    try {
+      await runMarketOracleCycle(
+        etf.id,
+        {
+          publish: serverConfig.marketOracleAutoPublishEnabled,
         },
-      }
-    );
+        {
+          publisher: {
+            configureTerm: configureManagedTermOnchain,
+            updateMarkRate: updateMarketMarkRateOnchain,
+            updateCollateralPriceUsd: updateCollateralPriceUsdOnchain,
+          },
+        }
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`Market oracle publish failed for ${etf.id}; storing off-chain point only (${message})`);
+      await runMarketOracleCycle(
+        etf.id,
+        {
+          publish: false,
+        },
+        {
+          publisher: {
+            configureTerm: configureManagedTermOnchain,
+            updateMarkRate: updateMarketMarkRateOnchain,
+            updateCollateralPriceUsd: updateCollateralPriceUsdOnchain,
+          },
+        }
+      );
+    }
   }
 });
 

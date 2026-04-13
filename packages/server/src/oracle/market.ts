@@ -147,7 +147,7 @@ async function deriveNavLookbackRateBps(
   if (!Number.isFinite(returnFraction)) {
     return null;
   }
-  return Math.max(0, Math.floor((returnFraction * YEAR_MS * 10_000) / elapsedMs));
+  return Math.floor((returnFraction * YEAR_MS * 10_000) / elapsedMs);
 }
 
 function usdToAtomic(value: number): bigint {
@@ -196,8 +196,11 @@ function buildUpdateFromSnapshot(
   computedAt: string
 ): MarketOracleUpdate {
   const fallbackBaseRateBps = term.baseRateBps ?? serverConfig.termBaseRateBps;
-  const dynamicBaseRateBps = navLookbackRateBps === null ? fallbackBaseRateBps : navLookbackRateBps;
-  const rateSource = navLookbackRateBps === null ? "active-term-base-rate" : "nav-lookback-return";
+  const hasSignedLookback = navLookbackRateBps !== null;
+  const dynamicBaseRateBps = hasSignedLookback && navLookbackRateBps >= 0 ? navLookbackRateBps : fallbackBaseRateBps;
+  const baseRateSource = hasSignedLookback && navLookbackRateBps >= 0 ? "nav-lookback-return" : "active-term-base-rate";
+  const markRateBps = hasSignedLookback ? navLookbackRateBps : fallbackBaseRateBps;
+  const markRateSource = hasSignedLookback ? "nav-lookback-return" : "active-term-base-rate";
   const collateralPriceUsdAtomic = usdToAtomic(snapshot.priceUsd);
 
   return {
@@ -205,11 +208,11 @@ function buildUpdateFromSnapshot(
     etfId,
     termId: term.termId,
     baseRateBps: dynamicBaseRateBps,
-    baseRateSource: rateSource,
+    baseRateSource,
     collateralPriceUsd: snapshot.priceUsd,
     collateralPriceUsdAtomic: collateralPriceUsdAtomic.toString(),
-    markRateBps: dynamicBaseRateBps,
-    markRateSource: rateSource,
+    markRateBps,
+    markRateSource,
     collateralPriceSource: "index-price",
   };
 }

@@ -504,6 +504,51 @@ test("buildTermApyCurve appends a live point newer than stored history", async (
   assert.equal(curve.summary.latestCollateralPriceUsd, 1.031);
 });
 
+test("buildTermApyCurve filters stored points by computedAfter window", async () => {
+  const reportStore = await reportStoreOptions();
+  await appendMarketOracleState(
+    {
+      computedAt: "2026-04-08T10:00:00.000Z",
+      etfId: "liyield-core",
+      termId: "TERM-7D-001",
+      baseRateBps: 700,
+      baseRateSource: "weighted-selected-apy7d",
+      collateralPriceUsd: 1,
+      collateralPriceUsdAtomic: "1000000000000000000",
+      markRateBps: 700,
+      markRateSource: "weighted-selected-apy7d",
+      collateralPriceSource: "index-price",
+    },
+    [],
+    reportStore
+  );
+  await appendMarketOracleState(
+    {
+      computedAt: "2026-04-08T12:00:00.000Z",
+      etfId: "liyield-core",
+      termId: "TERM-7D-001",
+      baseRateBps: 735,
+      baseRateSource: "weighted-selected-apy7d",
+      collateralPriceUsd: 1.03,
+      collateralPriceUsdAtomic: "1030000000000000000",
+      markRateBps: 735,
+      markRateSource: "weighted-selected-apy7d",
+      collateralPriceSource: "index-price",
+    },
+    [],
+    reportStore
+  );
+
+  const curve = await buildTermApyCurve("TERM-7D-001", {
+    reportStore,
+    computedAfter: "2026-04-08T11:00:00.000Z",
+  });
+
+  assert.equal(curve.points.length, 1);
+  assert.equal(curve.points[0]?.markRateBps, 735);
+  assert.equal(curve.latestPoint?.markRateBps, 735);
+});
+
 test("runAutoSettlementForMaturedTerms freezes end anchor and settles matured terms once", async () => {
   const reportStore = await reportStoreOptions();
   const termStore = await termStoreOptions();

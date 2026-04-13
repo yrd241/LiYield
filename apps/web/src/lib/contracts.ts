@@ -251,6 +251,13 @@ export const yieldSwapMarketAbi = [
   },
   {
     type: "function",
+    name: "closePosition",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "positionId", type: "uint256" }],
+    outputs: [],
+  },
+  {
+    type: "function",
     name: "liquidityShares",
     stateMutability: "view",
     inputs: [{ name: "user", type: "address" }],
@@ -350,7 +357,7 @@ export const yieldSwapMarketAbi = [
       { name: "baseRateBps", type: "uint256" },
       { name: "rateScalarBps", type: "uint256" },
       { name: "maturityTimestamp", type: "uint256" },
-      { name: "markRateBps", type: "uint256" },
+      { name: "markRateBps", type: "int256" },
       { name: "longOpenInterest", type: "uint256" },
       { name: "shortOpenInterest", type: "uint256" },
       { name: "isConfigured", type: "bool" },
@@ -378,7 +385,7 @@ export const yieldSwapMarketAbi = [
     stateMutability: "nonpayable",
     inputs: [
       { name: "termId", type: "bytes32" },
-      { name: "markRateBps", type: "uint256" },
+      { name: "markRateBps", type: "int256" },
     ],
     outputs: [],
   },

@@ -1,5 +1,5 @@
 import { createWalletClient, defineChain, getAddress, http, keccak256, toBytes, type Hex } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
+import { nonceManager, privateKeyToAccount } from "viem/accounts";
 
 import { rpcUrlForChain, serverConfig } from "../config.js";
 import { loadKeeperDeployment, publicClient as sharedPublicClient, targetIdHex, vaultAddress, vaultChainId } from "../keeper/onchain.js";
@@ -48,7 +48,7 @@ const yieldSwapMarketOracleAbi = [
     stateMutability: "nonpayable",
     inputs: [
       { name: "termId", type: "bytes32" },
-      { name: "markRateBps", type: "uint256" },
+      { name: "markRateBps", type: "int256" },
     ],
     outputs: [],
   },
@@ -86,7 +86,7 @@ export function oracleAccount() {
     throw new Error("LIYIELD_ORACLE_PRIVATE_KEY is not configured");
   }
   const pk = sourcePk.startsWith("0x") ? (sourcePk as Hex) : (`0x${sourcePk}` as Hex);
-  return privateKeyToAccount(pk);
+  return privateKeyToAccount(pk, { nonceManager });
 }
 
 function walletClient(chainId: number) {

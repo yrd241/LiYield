@@ -138,7 +138,7 @@ contract LiYieldScenarioTest is Test {
 
         uint256 stressedMarkRate = 30_000;
         vm.prank(owner);
-        market.updateMarkRate(termId, stressedMarkRate);
+        market.updateMarkRate(termId, int256(stressedMarkRate));
 
         vm.expectRevert(YieldSwapMarket.InvalidLiquidationSize.selector);
         vm.prank(bob);
@@ -155,7 +155,7 @@ contract LiYieldScenarioTest is Test {
 
         uint256 stressedMarkRate = 30_000;
         vm.prank(owner);
-        market.updateMarkRate(termId, stressedMarkRate);
+        market.updateMarkRate(termId, int256(stressedMarkRate));
 
         (, , bool liquidatable) = market.getAccountHealth(alice, termId);
         assertTrue(liquidatable);
@@ -198,7 +198,7 @@ contract LiYieldScenarioTest is Test {
         market.withdrawLiquidity(lpShares);
 
         vm.prank(owner);
-        market.updateMarkRate(termId, quotedRateBps);
+        market.updateMarkRate(termId, int256(quotedRateBps));
 
         vm.prank(alice);
         market.closePosition(positionId);
@@ -345,7 +345,7 @@ contract LiYieldScenarioTest is Test {
         vm.stopPrank();
 
         vm.prank(owner);
-        market.updateMarkRate(termId, quotedRateBps - 400);
+        market.updateMarkRate(termId, int256(quotedRateBps - 400));
 
         vm.prank(alice);
         market.closePosition(positionId);

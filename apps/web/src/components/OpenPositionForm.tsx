@@ -24,7 +24,6 @@ export function useOrderPanelState(selectedTerm?: TradingTerm | null) {
   const user = address ?? zeroAddress;
   const [side, setSide] = useState<Side>("long");
   const [notionalInput, setNotionalInput] = useState("10");
-  const [collateralInput, setCollateralInput] = useState("2");
   const [activeTermId, setActiveTermId] = useState<Hex>(fallbackTermId);
   const [activeTermLabel, setActiveTermLabel] = useState("Demo Term");
   const [activeTermCode, setActiveTermCode] = useState("TERM-7D-001");
@@ -69,14 +68,6 @@ export function useOrderPanelState(selectedTerm?: TradingTerm | null) {
       return ZERO;
     }
   }, [notionalInput]);
-
-  const collateral = useMemo(() => {
-    try {
-      return collateralInput ? parseUnits(collateralInput, 18) : ZERO;
-    } catch {
-      return ZERO;
-    }
-  }, [collateralInput]);
 
   const reads = useReadContracts({
     contracts: [
@@ -144,6 +135,8 @@ export function useOrderPanelState(selectedTerm?: TradingTerm | null) {
           ? quotedRate - RATE_BUFFER
           : ZERO;
   const minimumCollateral = initialMarginBps > ZERO ? (notional * initialMarginBps) / BigInt(10_000) : ZERO;
+  const collateral = minimumCollateral;
+  const collateralInput = formatTokenInput(minimumCollateral);
   const estimatedFee = (notional * openFeeBps) / BigInt(10_000);
   const requiredCollateral = collateral + estimatedFee;
   const collateralShortfall =
@@ -154,16 +147,6 @@ export function useOrderPanelState(selectedTerm?: TradingTerm | null) {
   const needsApproval = needsAutoDeposit && (walletAllowance ?? ZERO) < collateralShortfall;
   const hasEnoughWalletShares = !needsAutoDeposit || ((walletShares ?? ZERO) >= collateralShortfall);
 
-  useEffect(() => {
-    if (minimumCollateral <= ZERO) {
-      return;
-    }
-
-    if (collateral <= ZERO || collateral < minimumCollateral) {
-      setCollateralInput(formatTokenInput(minimumCollateral));
-    }
-  }, [collateral, minimumCollateral]);
-
   return {
     address,
     isConnected,
@@ -173,7 +156,6 @@ export function useOrderPanelState(selectedTerm?: TradingTerm | null) {
     notionalInput,
     setNotionalInput,
     collateralInput,
-    setCollateralInput,
     activeTermId,
     activeTermLabel,
     activeTermCode,
@@ -293,7 +275,6 @@ export function OpenPositionForm({
     notionalInput,
     setNotionalInput,
     collateralInput,
-    setCollateralInput,
     activeTermId,
     activeTermLabel,
     activeTermCode,
@@ -389,7 +370,7 @@ export function OpenPositionForm({
       <div className="mt-3 rounded-2xl border border-white/10 bg-black/10 p-4">
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-sm text-white/70">
-            Notional
+            Position Size
             <input
               value={notionalInput}
               onChange={(e) => setNotionalInput(e.target.value)}
@@ -400,7 +381,7 @@ export function OpenPositionForm({
             Margin
             <input
               value={collateralInput}
-              onChange={(e) => setCollateralInput(e.target.value)}
+              readOnly
               className="mt-2 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none"
             />
           </label>

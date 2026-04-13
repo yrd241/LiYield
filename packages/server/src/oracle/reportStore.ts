@@ -356,7 +356,7 @@ export async function appendMarketOracleState(
 }
 
 export async function readMarketOracleStates(
-  input: { etfId?: string; termId?: string; limit?: number } = {},
+  input: { etfId?: string; termId?: string; limit?: number; computedAfter?: string; computedBefore?: string } = {},
   options: OracleReportStoreOptions = {}
 ): Promise<StoredMarketOracleState[]> {
   initOracleReportTables(options);
@@ -370,6 +370,14 @@ export async function readMarketOracleStates(
     if (input.termId) {
       clauses.push("term_id = ?");
       params.push(input.termId);
+    }
+    if (input.computedAfter) {
+      clauses.push("computed_at >= ?");
+      params.push(input.computedAfter);
+    }
+    if (input.computedBefore) {
+      clauses.push("computed_at <= ?");
+      params.push(input.computedBefore);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
     const limit = input.limit && input.limit > 0 ? "LIMIT ?" : "";
