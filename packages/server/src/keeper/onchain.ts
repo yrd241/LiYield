@@ -47,6 +47,17 @@ export type VaultManagedPosition = {
   status: number;
 };
 
+export type YieldSwapPositionSnapshot = {
+  positionId: bigint;
+  owner: Address;
+  termId: Hex;
+  side: number;
+  collateralAmount: bigint;
+  notional: bigint;
+  fixedRateBps: bigint;
+  settled: boolean;
+};
+
 type ManagedPositionRecordObject = {
   targetId: Hex;
   destinationChainId: bigint;
@@ -153,6 +164,38 @@ const vaultKeeperAbi = [
   },
 ] as const;
 
+const yieldSwapMarketKeeperAbi = [
+  {
+    type: "function",
+    name: "nextPositionId",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "positions",
+    stateMutability: "view",
+    inputs: [{ name: "positionId", type: "uint256" }],
+    outputs: [
+      { name: "owner", type: "address" },
+      { name: "termId", type: "bytes32" },
+      { name: "side", type: "uint8" },
+      { name: "collateralAmount", type: "uint256" },
+      { name: "notional", type: "uint256" },
+      { name: "fixedRateBps", type: "uint256" },
+      { name: "settled", type: "bool" },
+    ],
+  },
+  {
+    type: "function",
+    name: "settlePosition",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "positionId", type: "uint256" }],
+    outputs: [],
+  },
+] as const;
+
 const publicClients = new Map<number, ReturnType<typeof createPublicClient>>();
 const walletClients = new Map<number, ReturnType<typeof createWalletClient>>();
 let deploymentCache: KeeperDeployment | null = null;
@@ -223,6 +266,10 @@ export function vaultChainId(): number {
 
 export function vaultAddress(): Address {
   return getAddress(loadKeeperDeployment().vault);
+}
+
+export function yieldSwapMarketAddress(): Address {
+  return getAddress(loadKeeperDeployment().yieldSwapMarket);
 }
 
 export function vaultAssetAddress(): Promise<Address> {
@@ -432,6 +479,66 @@ export async function recordPositionDivestmentsOnchain(
     hashes.push(hash);
   }
   return hashes;
+}
+
+export async function readYieldSwapPositions(): Promise<YieldSwapPositionSnapshot[]> {
+  const chainId = vaultChainId();
+  const market = yieldSwapMarketAddress();
+  const client = publicClient(chainId);
+  const nextPositionId = (await client.readContract({
+    address: market,
+    abi: yieldSwapMarketKeeperAbi,
+    functionName: "nextPositionId",
+  })) as bigint;
+
+  const positions: YieldSwapPositionSnapshot[] = [];
+  for (let positionId = 0n; positionId < nextPositionId; positionId += 1n) {
+    const record = (await client.readContract({
+      address: market,
+      abi: yieldSwapMarketKeeperAbi,
+      functionName: "positions",
+      args: [positionId],
+    })) as readonly [Address, Hex, number, bigint, bigint, bigint, boolean];
+
+    if (record[0] === getAddress("0x0000000000000000000000000000000000000000")) {
+      continue;
+    }
+
+    positions.push({
+      positionId,
+      owner: record[0],
+      termId: record[1],
+      side: Number(record[2]),
+      collateralAmount: record[3],
+      notional: record[4],
+      fixedRateBps: record[5],
+      settled: record[6],
+    });
+  }
+
+  return positions;
+}
+
+export async function readYieldSwapOpenPositionsForTerm(termId: string): Promise<YieldSwapPositionSnapshot[]> {
+  const expectedTermId = keccak256(toBytes(termId)).toLowerCase();
+  const positions = await readYieldSwapPositions();
+  return positions.filter(
+    (position) => !position.settled && position.notional > 0n && position.termId.toLowerCase() === expectedTermId
+  );
+}
+
+export async function settleYieldSwapPositionOnchain(positionId: bigint): Promise<{ txHash: Hex }> {
+  const chainId = vaultChainId();
+  const hash = await walletClient(chainId).writeContract({
+    address: yieldSwapMarketAddress(),
+    abi: yieldSwapMarketKeeperAbi,
+    functionName: "settlePosition",
+    args: [positionId],
+    account: keeperAccount(),
+    chain: chainForId(chainId),
+  });
+  await publicClient(chainId).waitForTransactionReceipt({ hash });
+  return { txHash: hash };
 }
 
 function isNativeTokenAddress(token: string): boolean {

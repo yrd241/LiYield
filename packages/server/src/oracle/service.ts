@@ -28,7 +28,11 @@ import {
   type VaultOraclePublisher,
 } from "./reporter.js";
 import { oraclePortfolioOwner } from "./onchain.js";
-import { readManagedPositionsByTarget, type VaultManagedPosition } from "../keeper/onchain.js";
+import {
+  readManagedPositionsByTarget,
+  type VaultManagedPosition,
+  type YieldSwapPositionSnapshot,
+} from "../keeper/onchain.js";
 import { listManagedTermsWithStatus, resolveSettlementTerm } from "../terms/service.js";
 import type { TermStoreOptions } from "../terms/store.js";
 
@@ -57,7 +61,23 @@ export type AutoSettlementResult = {
   realizedRateBps?: number;
 };
 
+export type AutoPositionSettlementResult = {
+  termId: string;
+  positionId?: string;
+  action: "settled" | "skipped" | "failed";
+  reason?: string;
+  txHash?: string;
+};
+
 export type TermSettlementStatus = "untracked" | "tracking" | "ready_to_settle" | "settled";
+
+export type OraclePositionSettlementDeps = {
+  now?: () => Date;
+  reportStore?: OracleReportStoreOptions;
+  termStore?: TermStoreOptions;
+  listPositionsForTerm?: (termId: string) => Promise<YieldSwapPositionSnapshot[]>;
+  settlePosition?: (positionId: bigint) => Promise<{ txHash: string }>;
+};
 
 export type TermApyCurvePoint = {
   computedAt: string;
@@ -521,6 +541,68 @@ export async function runAutoSettlementForMaturedTerms(
       reportId: settlement.stored.reportId,
       realizedRateBps: settlement.report.realizedRateBps,
     });
+  }
+
+  return { results };
+}
+
+export async function settleTermPositions(
+  termId: string,
+  deps: Pick<OraclePositionSettlementDeps, "listPositionsForTerm" | "settlePosition">
+): Promise<AutoPositionSettlementResult[]> {
+  if (!deps.listPositionsForTerm || !deps.settlePosition) {
+    return [{ termId, action: "skipped", reason: "position settlement executor unavailable" }];
+  }
+
+  const positions = await deps.listPositionsForTerm(termId);
+  if (positions.length === 0) {
+    return [{ termId, action: "skipped", reason: "no open positions" }];
+  }
+
+  const results: AutoPositionSettlementResult[] = [];
+  for (const position of positions) {
+    try {
+      const settled = await deps.settlePosition(position.positionId);
+      results.push({
+        termId,
+        positionId: position.positionId.toString(),
+        action: "settled",
+        txHash: settled.txHash,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      results.push({
+        termId,
+        positionId: position.positionId.toString(),
+        action: "failed",
+        reason: message,
+      });
+    }
+  }
+
+  return results;
+}
+
+export async function runAutoPositionSettlementForSettledTerms(
+  input: { termId?: string } = {},
+  deps: OraclePositionSettlementDeps = {}
+): Promise<{ results: AutoPositionSettlementResult[] }> {
+  const now = deps.now?.() ?? new Date();
+  const terms = await listManagedTermsWithStatus({ now: () => now, store: deps.termStore });
+  const candidates = input.termId
+    ? terms.filter((term) => term.termId === input.termId)
+    : terms.filter((term) => term.status === "matured");
+
+  const results: AutoPositionSettlementResult[] = [];
+  for (const term of candidates) {
+    const basis = await readTermSettlementBasis(term.termId, deps.reportStore);
+    if (!basis?.settlementReportId) {
+      results.push({ termId: term.termId, action: "skipped", reason: "settlement not published" });
+      continue;
+    }
+
+    const settled = await settleTermPositions(term.termId, deps);
+    results.push(...settled);
   }
 
   return { results };

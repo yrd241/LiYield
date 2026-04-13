@@ -17,7 +17,9 @@ import {
   buildLifiPortfolioValuationReport,
   buildTermApyCurve,
   buildTermStatus,
+  runAutoPositionSettlementForSettledTerms,
   runAutoSettlementForMaturedTerms,
+  settleTermPositions,
   runOracleSettlementCycle,
 } from "./service.js";
 import { replaceManagedTerms } from "../terms/store.js";
@@ -620,4 +622,82 @@ test("runAutoSettlementForMaturedTerms freezes end anchor and settles matured te
   assert.equal(second.results[0]?.action, "skipped");
   assert.equal(second.results[0]?.reason, "already settled");
   assert.equal(basis?.endReportId, end.reportId);
+});
+
+test("settleTermPositions settles every remaining open position for a term", async () => {
+  const settled: bigint[] = [];
+  const result = await settleTermPositions("TERM-7D-001", {
+    listPositionsForTerm: async () => [
+      {
+        positionId: 0n,
+        owner: "0x0000000000000000000000000000000000000001",
+        termId: "0x01",
+        side: 0,
+        collateralAmount: 1n,
+        notional: 10n,
+        fixedRateBps: 500n,
+        settled: false,
+      },
+      {
+        positionId: 1n,
+        owner: "0x0000000000000000000000000000000000000002",
+        termId: "0x01",
+        side: 1,
+        collateralAmount: 2n,
+        notional: 20n,
+        fixedRateBps: 600n,
+        settled: false,
+      },
+    ],
+    settlePosition: async (positionId) => {
+      settled.push(positionId);
+      return { txHash: `0x${positionId.toString(16)}` };
+    },
+  });
+
+  assert.deepEqual(settled, [0n, 1n]);
+  assert.equal(result.length, 2);
+  assert.equal(result[0]?.action, "settled");
+  assert.equal(result[0]?.positionId, "0");
+  assert.equal(result[1]?.positionId, "1");
+});
+
+test("runAutoPositionSettlementForSettledTerms skips matured terms without published settlement", async () => {
+  const reportStore = await reportStoreOptions();
+  const termStore = await termStoreOptions();
+  await replaceManagedTerms(
+    [
+      {
+        termId: "TERM-7D-001",
+        sequence: 1,
+        durationDays: 7,
+        baseRateBps: 500,
+        rateScalarBps: 1000,
+        startsAt: "2026-04-01T00:00:00.000Z",
+        maturityAt: "2026-04-08T00:00:00.000Z",
+        createdAt: "2026-04-01T00:00:00.000Z",
+        source: "scheduler",
+      },
+    ],
+    termStore
+  );
+
+  const result = await runAutoPositionSettlementForSettledTerms(
+    {},
+    {
+      now: () => new Date("2026-04-10T00:00:00.000Z"),
+      reportStore,
+      termStore,
+      listPositionsForTerm: async () => {
+        throw new Error("should not read positions when settlement is missing");
+      },
+      settlePosition: async () => {
+        throw new Error("should not settle when settlement is missing");
+      },
+    }
+  );
+
+  assert.equal(result.results.length, 1);
+  assert.equal(result.results[0]?.action, "skipped");
+  assert.equal(result.results[0]?.reason, "settlement not published");
 });
