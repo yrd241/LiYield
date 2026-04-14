@@ -122,6 +122,12 @@ export const defaultEtfId = defaultEtfs[0].id;
 
 export const serverConfig = {
   port: Number(process.env.PORT) || 8787,
+  /** Demo mode: restrict candidate targets to Base (chainId 8453) only. */
+  baseOnly:
+    process.env.LIYIELD_BASE_ONLY === "true" ||
+    process.env.LIYIELD_BASE_ONLY === "1",
+  /** ChainId used when `baseOnly` is enabled (defaults to Base mainnet). */
+  baseOnlyChainId: Number(process.env.LIYIELD_BASE_ONLY_CHAIN_ID) || 8453,
   /** Cache LI.FI token metadata for this many ms. */
   lifiCacheTtlMs: 5 * 60 * 1000,
   /** Optional bearer token for /api/keeper/* and /api/admin/* */

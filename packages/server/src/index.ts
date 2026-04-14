@@ -26,6 +26,7 @@ import { listEtfs } from "./services/etfRegistry.js";
 import { startAutoRefreshScheduler } from "./services/refresh.js";
 import { configureManagedTermOnchain } from "./terms/onchain.js";
 import { ensureTermLifecycle, startTermScheduler } from "./terms/service.js";
+import { createDefaultKeeperExecutionDeps } from "./keeper/adapters.js";
 
 function logKeeperDeploymentBootstrap() {
   try {
@@ -69,13 +70,16 @@ startTermScheduler(async () => {
 startKeeperScheduler(async () => {
   await reconcileStoredKeeperRuns();
   if (serverConfig.keeperPrivateKey) {
+    // Scheduler-driven keeper runs need the same execution adapters as the HTTP API.
+    // Without these, runs will fail with "keeper execution adapter not configured".
+    const keeperExecution = createDefaultKeeperExecutionDeps();
     try {
       await runRedeemFulfillmentCycle();
     } catch (err) {
       console.warn(`[RedeemQueue] Fulfillment cycle skipped: ${err instanceof Error ? err.message : String(err)}`);
     }
     for (const etf of listEtfs()) {
-      const result = await runKeeperCycle(etf.id, {}, { dryRun: false });
+      const result = await runKeeperCycle(etf.id, { keeperExecution }, { dryRun: false });
       await persistKeeperRun(result.exitRun);
       await persistKeeperRun(result.enterRun);
     }

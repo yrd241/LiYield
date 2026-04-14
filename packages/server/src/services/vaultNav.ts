@@ -73,6 +73,12 @@ export async function fetchVaultNavOnchain(): Promise<VaultNavOnchain | null> {
       client.readContract({ address: vault, abi: vaultNavAbi, functionName: "asset" }),
     ]);
 
+    // If the vault has not minted any shares yet (or was reset), on-chain price will be 0.
+    // In that case, return null so callers fall back to configured static NAV/price.
+    if (totalSupply === 0n) {
+      return null;
+    }
+
     const assetDecimals = await client.readContract({
       address: getAddress(assetAddr),
       abi: erc20DecimalsAbi,
@@ -82,6 +88,10 @@ export async function fetchVaultNavOnchain(): Promise<VaultNavOnchain | null> {
     const navUsd = Number(formatUnits(totalAssets, assetDecimals));
     const totalSharesHuman = Number(formatUnits(totalSupply, shareDecimals));
     const priceUsd = totalSharesHuman > 1e-18 ? navUsd / totalSharesHuman : 0;
+
+    if (!Number.isFinite(navUsd) || navUsd <= 0 || !Number.isFinite(totalSharesHuman) || totalSharesHuman <= 0) {
+      return null;
+    }
 
     return {
       navUsd,

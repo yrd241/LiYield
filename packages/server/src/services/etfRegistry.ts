@@ -73,6 +73,9 @@ function targetFromDiscoveryVault(vault: Awaited<ReturnType<typeof fetchEarnVaul
   const market = vault.name?.trim() || vault.lpTokenSymbol?.trim() || vault.address;
   const id = slugify(vault.slug?.trim() || `${protocol}-${market}-${vault.chainId}`);
 
+  const apy = vault.analytics.apyTotal ?? vault.analytics.apy7d ?? 0;
+  const apy7d = vault.analytics.apy7d ?? vault.analytics.apyTotal ?? 0;
+
   return {
     id,
     chain: vault.network?.trim() || `Chain ${vault.chainId}`,
@@ -81,14 +84,16 @@ function targetFromDiscoveryVault(vault: Awaited<ReturnType<typeof fetchEarnVaul
     market,
     category: inferCategory({ tags: vault.tags, protocolName: vault.protocolName, name: vault.name }),
     toToken: vault.address,
-    expectedApy: vault.analytics.apyTotal ?? 0,
-    recentApy7d: vault.analytics.apy7d ?? vault.analytics.apyTotal ?? 0,
+    expectedApy: apy,
+    recentApy7d: apy7d,
     thesis: "Dynamically discovered from the LI.FI Earn market and ranked by trailing 7-day yield.",
   };
 }
 
 function isDiscoveryVaultEligible(vault: Awaited<ReturnType<typeof fetchEarnVaults>>[number]): boolean {
-  const currentApy = vault.analytics.apyTotal ?? 0;
+  // LI.FI Earn sometimes omits `apyTotal` but provides `apy7d`.
+  // In that case, treat the trailing metric as the "current" yield for guardrails.
+  const currentApy = vault.analytics.apyTotal ?? vault.analytics.apy7d ?? 0;
   const recentApy7d = vault.analytics.apy7d ?? currentApy;
   const priceUsd = vault.lpTokenPriceUsd;
 
@@ -128,11 +133,16 @@ export async function resolveDynamicUniverseFromEarn(
 ): Promise<EarnTargetConfig[]> {
   if (strategy.dynamicUniverse?.source !== "lifi-earn") return [];
 
+  // baseOnly mode should constrain discovery at the source (LI.FI Earn query),
+  // not after-the-fact, otherwise "top N" results across all chains can crowd
+  // out Base vaults and leave too few candidates after filtering.
+  const baseOnlyChainId = serverConfig.baseOnly ? serverConfig.baseOnlyChainId : undefined;
+
   const results = await Promise.all(
     strategy.dynamicUniverse.queries.map((query) =>
       fetchEarnVaults(
         {
-          chainId: query.chainId,
+          chainId: query.chainId ?? baseOnlyChainId,
           asset: query.asset,
           protocol: query.protocol,
           sortBy: query.sortBy,
@@ -163,11 +173,18 @@ export async function resolveCandidateTargets(
   strategy: EtfStrategyConfig,
   cacheTtlMs: number
 ): Promise<EarnTargetConfig[]> {
+  const filterByChain = (targets: EarnTargetConfig[]): EarnTargetConfig[] => {
+    if (!serverConfig.baseOnly) return targets;
+    return targets.filter((t) => t.chainId === serverConfig.baseOnlyChainId);
+  };
+
   const dynamicTargets = serverConfig.dynamicUniverseEnabled
     ? await resolveDynamicUniverseFromEarn(strategy, cacheTtlMs)
     : [];
   if (dynamicTargets.length > 0) {
-    return dynamicTargets;
+    const filteredDynamicTargets = filterByChain(dynamicTargets);
+    registerTargets(filteredDynamicTargets);
+    return filteredDynamicTargets;
   }
 
   if (strategy.dynamicUniverse?.fallbackToStatic === false && strategy.dynamicUniverse) {
@@ -175,6 +192,7 @@ export async function resolveCandidateTargets(
   }
 
   const staticTargets = strategy.candidateTargetIds.map(getTargetById);
-  registerTargets(staticTargets);
-  return staticTargets;
+  const filteredStaticTargets = filterByChain(staticTargets);
+  registerTargets(filteredStaticTargets);
+  return filteredStaticTargets;
 }

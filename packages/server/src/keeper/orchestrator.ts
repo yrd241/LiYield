@@ -2,7 +2,7 @@ import { serverConfig } from "../config.js";
 import { fetchEarnPortfolioPositions } from "../services/earn.js";
 import { createEarnDataSnapshot } from "../services/earnSnapshot.js";
 import { type EarnSnapshotStoreOptions, appendEarnDataSnapshot } from "../services/earnSnapshotStore.js";
-import { targetFromWeightedVault } from "../services/etfRegistry.js";
+import { getTargetById, targetFromWeightedVault } from "../services/etfRegistry.js";
 import { buildIndexSnapshot, buildTargetCatalog } from "../services/indexEngine.js";
 import { fetchQuoteSummary, type QuoteRequest } from "../services/lifi.js";
 import { diffSnapshots } from "../services/rebalance.js";
@@ -19,6 +19,7 @@ import {
 } from "./execution.js";
 import {
   keeperExecutorAddress,
+  readExecutorOnchainPositions,
   readManagedPositionsByTarget,
   readVaultInvestableAssets,
   vaultAddress,
@@ -72,7 +73,9 @@ function resolveTaskTarget(taskId: string, previousSnapshot: IndexSnapshot | nul
   if (fromPrevious) return targetFromWeightedVault(fromPrevious);
   const fromNext = nextSnapshot.vaults.find((vault) => vault.targetId === taskId);
   if (fromNext) return targetFromWeightedVault(fromNext);
-  throw new Error(`Target metadata unavailable for keeper task: ${taskId}`);
+  // For force-exit mode we may include candidate targets that aren't present in the persisted strategy snapshot.
+  // The target registry is populated during discovery, so fall back to registry lookup.
+  return getTargetById(taskId);
 }
 
 function computePartialAmount(total: bigint, previousWeightBps: number, nextWeightBps: number): bigint {
@@ -114,33 +117,73 @@ function computePositionReductions(
 
 export async function buildKeeperExitTasks(
   nextSnapshot: IndexSnapshot,
-  deps: KeeperCycleDeps = {}
+  deps: KeeperCycleDeps = {},
+  options: { forceExitAll?: boolean } = {}
 ): Promise<KeeperExecutionTask[]> {
   const previousSnapshot = await (deps.readLastSnapshot ?? readLastSnapshot)(nextSnapshot.etf.id);
   const diff = diffSnapshots(previousSnapshot, nextSnapshot);
   const keeperPlan = buildKeeperRebalancePlan(diff);
   const quoteFetcher = deps.quoteFetcher ?? fetchQuoteSummary;
-  const portfolioFetcher = deps.portfolioFetcher ?? fetchEarnPortfolioPositions;
   const managedPositionsReader = deps.managedPositionsReader ?? readManagedPositionsByTarget;
   const recipientAddress = deps.keeperRecipientAddress?.() ?? keeperExecutorAddress();
   const toAddress = deps.vaultAddress?.() ?? vaultAddress();
   const toToken = await (deps.readVaultAssetAddress ?? vaultAssetAddress)();
   const vaultChain = deps.readVaultChainId?.() ?? vaultChainId();
-  const portfolio = await portfolioFetcher(recipientAddress, serverConfig.lifiCacheTtlMs);
+
+  const exitTaskList = options.forceExitAll
+    ? await (async () => {
+        const catalog = await (deps.targetCatalogBuilder ?? buildTargetCatalog)(
+          serverConfig.lifiCacheTtlMs,
+          nextSnapshot.etf.id
+        );
+        return catalog.map((v, index) => ({
+          kind: "exit" as const,
+          poolId: v.targetId,
+          chain: v.chain,
+          symbol: v.symbol,
+          previousWeightBps: 10_000,
+          nextWeightBps: 0,
+          deltaWeightBps: -10_000,
+        }));
+      })()
+    : keeperPlan.tasks.filter((task) => task.kind === "exit" || (task.kind === "rebalance" && task.deltaWeightBps < 0));
+
+  function computeFullPositionReductions(
+    positions: VaultManagedPosition[]
+  ): Array<{ positionId: string; valueReduction: string; closePosition: boolean }> {
+    return positions
+      .map((p) => ({
+        positionId: p.positionId.toString(),
+        valueReduction: p.reportedValue.toString(),
+        closePosition: true,
+      }))
+      .filter((r) => BigInt(r.valueReduction) > 0n);
+  }
+
+  let portfolio: EarnPortfolioPosition[];
+  if (deps.portfolioFetcher) {
+    portfolio = await deps.portfolioFetcher(recipientAddress, serverConfig.lifiCacheTtlMs);
+  } else {
+    const onchainTargets = exitTaskList.map((task) => {
+      const target = resolveTaskTarget(task.poolId, previousSnapshot, nextSnapshot);
+      return { chainId: target.chainId, toToken: target.toToken, targetId: target.id };
+    });
+    portfolio = await readExecutorOnchainPositions(recipientAddress, onchainTargets);
+  }
 
   const tasks = await Promise.all(
-    keeperPlan.tasks
-      .filter((task) => task.kind === "exit" || (task.kind === "rebalance" && task.deltaWeightBps < 0))
+    exitTaskList
       .map(async (task, index) => {
         const target = resolveTaskTarget(task.poolId, previousSnapshot, nextSnapshot);
         const matchedPosition = portfolioBalanceByTarget(portfolio, target.toToken);
         const sourceBalance = matchedPosition ? BigInt(matchedPosition.balanceNative) : 0n;
-        const amount = computePartialAmount(sourceBalance, task.previousWeightBps, task.nextWeightBps);
-        const reductions = computePositionReductions(
-          await managedPositionsReader(target.id),
-          task.previousWeightBps,
-          task.nextWeightBps
-        );
+        const amount = options.forceExitAll
+          ? sourceBalance
+          : computePartialAmount(sourceBalance, task.previousWeightBps, task.nextWeightBps);
+        const positions = await managedPositionsReader(target.id);
+        const reductions = options.forceExitAll
+          ? computeFullPositionReductions(positions)
+          : computePositionReductions(positions, task.previousWeightBps, task.nextWeightBps);
 
         let quote = null;
         let error: string | undefined;
@@ -166,7 +209,7 @@ export async function buildKeeperExitTasks(
         return {
           taskId: `${nextSnapshot.etf.id}:exit:${task.poolId}:${index}`,
           kind: "exit" as const,
-          status: error || !quote || reductions.length === 0 ? "skipped" : "pending",
+          status: error || !quote || (!options.forceExitAll && reductions.length === 0) ? "skipped" : "pending",
           targetId: task.poolId,
           chainId: target.chainId,
           amount: amount.toString(),
@@ -181,7 +224,13 @@ export async function buildKeeperExitTasks(
           reconciliation: {
             status: "pending",
           },
-          error: error ?? (reductions.length === 0 ? "no active vault positions for target" : undefined),
+          error:
+            error ??
+            (reductions.length === 0
+              ? options.forceExitAll
+                ? "no active vault positions for target (will still attempt exit; vault accounting may need manual reconciliation)"
+                : "no active vault positions for target"
+              : undefined),
         } satisfies KeeperExecutionTask;
       })
   );
@@ -217,7 +266,7 @@ export async function buildVaultBackedAllocationPlan(
 export async function runKeeperCycle(
   etfId: string,
   deps: KeeperCycleDeps = {},
-  options: { dryRun?: boolean } = {}
+  options: { dryRun?: boolean; skipEnter?: boolean; skipExit?: boolean; forceExitAll?: boolean } = {}
 ): Promise<KeeperCycleResult> {
   const snapshotBuilder = deps.snapshotBuilder ?? buildIndexSnapshot;
   const previousSnapshot = await (deps.readLastSnapshot ?? readLastSnapshot)(etfId);
@@ -225,13 +274,20 @@ export async function runKeeperCycle(
   const diff = diffSnapshots(previousSnapshot, nextSnapshot);
   const keeperPlan = buildKeeperRebalancePlan(diff);
 
-  const exitTasks = await buildKeeperExitTasks(nextSnapshot, deps);
-  const exitRun = exitTasks.length
-    ? await executeKeeperTasks(etfId, exitTasks, deps.keeperExecution, options, "keeper-exit")
-    : null;
+  const exitRun = options.skipExit
+    ? null
+    : await (async () => {
+        const exitTasks = await buildKeeperExitTasks(nextSnapshot, deps, { forceExitAll: options.forceExitAll });
+        return exitTasks.length
+          ? await executeKeeperTasks(etfId, exitTasks, deps.keeperExecution, options, "keeper-exit")
+          : null;
+      })();
 
-  const enterPlan = await buildVaultBackedAllocationPlan(etfId, deps);
-  const enterRun = enterPlan ? await executeKeeperAllocationPlan(enterPlan, deps.keeperExecution, options) : null;
+  const enterPlan = options.skipEnter ? null : await buildVaultBackedAllocationPlan(etfId, deps);
+  const enterRun =
+    enterPlan && !options.skipEnter
+      ? await executeKeeperAllocationPlan(enterPlan, deps.keeperExecution, options)
+      : null;
 
   if (!options.dryRun && (deps.persistSnapshot ?? true)) {
     await (deps.writeSnapshot ?? writeSnapshot)(nextSnapshot);

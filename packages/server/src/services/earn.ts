@@ -264,8 +264,11 @@ export function mergeEarnVaultData<T extends { expectedApy: number; recentApy7d:
   return {
     ...target,
     tvlUsd: earnVault?.analytics.tvlUsd ?? null,
-    apy: earnVault?.analytics.apyTotal ?? target.expectedApy,
-    recentApy7d: earnVault?.analytics.apy7d ?? earnVault?.analytics.apyTotal ?? target.recentApy7d,
+    apy: earnVault?.analytics.apyTotal ?? earnVault?.analytics.apy7d ?? target.expectedApy,
+    recentApy7d:
+      earnVault?.analytics.apy7d ??
+      earnVault?.analytics.apyTotal ??
+      target.recentApy7d,
     lpTokenSymbol: earnVault?.lpTokenSymbol,
     priceUsd: earnVault?.lpTokenPriceUsd ?? null,
     composerReady: earnVault?.isTransactional ?? true,

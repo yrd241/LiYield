@@ -87,7 +87,7 @@ import { getPriceHistory, getRealtimePrice } from "./services/price.js";
 import { diffSnapshots } from "./services/rebalance.js";
 import { refreshEtfSnapshot } from "./services/refresh.js";
 import { hydrateSnapshotWithLiveNav } from "./services/nav.js";
-import { readLastSnapshot } from "./services/snapshotFile.js";
+import { clearAllLocalEtfState, clearSnapshotsAndPrices, readLastSnapshot } from "./services/snapshotFile.js";
 import type { SqliteStoreOptions } from "./services/sqlite.js";
 import { ensureTermLifecycle, listManagedTermsWithStatus, resolveSettlementTerm } from "./terms/service.js";
 import { type TermStoreOptions } from "./terms/store.js";
@@ -490,6 +490,18 @@ export function createApp(deps: AppDeps = {}): Hono {
     return c.json({ etfId, history });
   });
 
+  app.post("/api/admin/etfs/:etfId/price/reset", adminAuth, async (c) => {
+    const etfId = etfIdSchema.parse(c.req.param("etfId") ?? defaultEtfId);
+    const result = await clearSnapshotsAndPrices(etfId, deps.snapshotStore);
+    return c.json({ ok: true, etfId, ...result });
+  });
+
+  app.post("/api/admin/etfs/:etfId/reset-local", adminAuth, async (c) => {
+    const etfId = etfIdSchema.parse(c.req.param("etfId") ?? defaultEtfId);
+    const result = await clearAllLocalEtfState(etfId, deps.snapshotStore);
+    return c.json({ ok: true, etfId, ...result });
+  });
+
   app.post("/api/keeper/allocation-plan", adminAuth, async (c) => {
     const json = await c.req.json();
     const input = allocationPlanSchema.parse(json);
@@ -524,6 +536,9 @@ export function createApp(deps: AppDeps = {}): Hono {
 
   app.post("/api/keeper/execute-rebalance", adminAuth, async (c) => {
     const dryRun = parseDryRunQuery(c.req.query("dryRun"), true);
+    const skipEnter = (c.req.query("skipEnter") ?? "").trim().toLowerCase() === "true";
+    const skipExit = (c.req.query("skipExit") ?? "").trim().toLowerCase() === "true";
+    const forceExitAll = (c.req.query("forceExitAll") ?? "").trim().toLowerCase() === "true";
     const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
     const result = await withKeeperLock(etfId, async () =>
       keeperCycleRunner(
@@ -532,7 +547,7 @@ export function createApp(deps: AppDeps = {}): Hono {
           allocationPlan: deps.allocationPlan,
           keeperExecution: keeperExecutionDeps,
         },
-        { dryRun }
+        { dryRun, skipEnter, skipExit, forceExitAll }
       )
     );
 

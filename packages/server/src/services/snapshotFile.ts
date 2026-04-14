@@ -72,3 +72,78 @@ export async function appendPriceHistory(point: EtfPricePoint, options: SqliteSt
     ).run(point.etfId, point.timestamp, JSON.stringify(point));
   }, options);
 }
+
+export async function clearSnapshotsAndPrices(
+  etfId = defaultEtfId,
+  options: SqliteStoreOptions = {}
+): Promise<{ deletedLatest: number; deletedHistory: number }> {
+  initSnapshotTables(options);
+  return withSqlite((db) => {
+    const latest = db.prepare("DELETE FROM latest_snapshots WHERE etf_id = ?").run(etfId);
+    const history = db.prepare("DELETE FROM price_history WHERE etf_id = ?").run(etfId);
+    return {
+      deletedLatest: Number(latest.changes ?? 0),
+      deletedHistory: Number(history.changes ?? 0),
+    };
+  }, options);
+}
+
+export async function clearAllLocalEtfState(
+  etfId = defaultEtfId,
+  options: SqliteStoreOptions = {}
+): Promise<{
+  deletedLatestSnapshots: number;
+  deletedPriceHistory: number;
+  deletedKeeperRuns: number;
+  deletedEarnSnapshots: number;
+  deletedOracleMarketStates: number;
+  deletedManagedTermBaskets: number;
+}> {
+  initSnapshotTables(options);
+  return withSqlite((db) => {
+    // Ensure other modules' tables exist if they've been used already.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS keeper_runs (
+        run_id TEXT PRIMARY KEY,
+        etf_id TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS earn_snapshots (
+        snapshot_id TEXT PRIMARY KEY,
+        etf_id TEXT NOT NULL,
+        computed_at TEXT NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS oracle_market_states (
+        state_id TEXT PRIMARY KEY,
+        etf_id TEXT NOT NULL,
+        term_id TEXT NOT NULL,
+        computed_at TEXT NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS managed_term_baskets (
+        term_id TEXT PRIMARY KEY,
+        etf_id TEXT NOT NULL,
+        captured_at TEXT NOT NULL,
+        payload TEXT NOT NULL
+      );
+    `);
+
+    const latest = db.prepare("DELETE FROM latest_snapshots WHERE etf_id = ?").run(etfId);
+    const history = db.prepare("DELETE FROM price_history WHERE etf_id = ?").run(etfId);
+    const keeperRuns = db.prepare("DELETE FROM keeper_runs WHERE etf_id = ?").run(etfId);
+    const earnSnapshots = db.prepare("DELETE FROM earn_snapshots WHERE etf_id = ?").run(etfId);
+    const oracleMarketStates = db.prepare("DELETE FROM oracle_market_states WHERE etf_id = ?").run(etfId);
+    const termBaskets = db.prepare("DELETE FROM managed_term_baskets WHERE etf_id = ?").run(etfId);
+
+    return {
+      deletedLatestSnapshots: Number(latest.changes ?? 0),
+      deletedPriceHistory: Number(history.changes ?? 0),
+      deletedKeeperRuns: Number(keeperRuns.changes ?? 0),
+      deletedEarnSnapshots: Number(earnSnapshots.changes ?? 0),
+      deletedOracleMarketStates: Number(oracleMarketStates.changes ?? 0),
+      deletedManagedTermBaskets: Number(termBaskets.changes ?? 0),
+    };
+  }, options);
+}

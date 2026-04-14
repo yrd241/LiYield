@@ -17,6 +17,7 @@ import { encodeFunctionData, formatUnits, getAddress, maxUint256, parseUnits, ze
 import type { Address } from "viem";
 
 import { contracts, hasDemoDeployment, liYieldVaultAbi, VAULT_BASE_ADDRESS, hasBaseDeployment } from "../lib/contracts";
+import executorDeployment from "../lib/generated/executor.json";
 import {
   ASSET_DECIMALS,
   BASE_CHAIN_ID,
@@ -153,6 +154,7 @@ export function VaultPanel() {
   const [depositInput, setDepositInput] = useState("");
   const [redeemInput, setRedeemInput] = useState("");
   const [depositStep, setDepositStep] = useState<DepositStep>("idle");
+  const [executorHoldings, setExecutorHoldings] = useState<bigint | null>(null);
 
   const sourceChainId =
     isConnected && connectedChainId !== undefined ? connectedChainId : BASE_CHAIN_ID;
@@ -205,6 +207,44 @@ export function VaultPanel() {
       cancelled = true;
     };
   }, [isLocalDemo]);
+
+  // After a deposit tx confirms on Base, immediately read executor's receipt token balances on-chain.
+  // This bypasses the LiFi portfolio indexer delay (which can be several hours).
+  const txConfirmed = receipt.isSuccess && Boolean(txHash);
+  useEffect(() => {
+    if (!txConfirmed || !hasBaseDeployment) return;
+    let cancelled = false;
+    const executorAddress = executorDeployment.executor as Address;
+    fetch("/api/index")
+      .then((r) => r.json())
+      .then(async (snapshot: { vaults?: Array<{ chainId: number; toToken: string }> }) => {
+        const baseTargets = (snapshot.vaults ?? []).filter(
+          (v) => v.chainId === BASE_CHAIN_ID && v.toToken
+        );
+        if (baseTargets.length === 0) return;
+        const balances = await Promise.allSettled(
+          baseTargets.map((v) =>
+            readContract(wagmiConfig, {
+              address: v.toToken as Address,
+              abi: erc20Abi,
+              functionName: "balanceOf",
+              args: [executorAddress],
+              chainId: BASE_CHAIN_ID,
+            })
+          )
+        );
+        if (cancelled) return;
+        const total = balances.reduce((sum, r) => {
+          if (r.status === "fulfilled") return sum + (r.value as bigint);
+          return sum;
+        }, 0n);
+        setExecutorHoldings(total);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [txConfirmed, wagmiConfig]);
 
   const selectedChain = SUPPORTED_SOURCE_CHAINS.find((c) => c.id === connectedChainId);
   const isBase = isConnected && connectedChainId === BASE_CHAIN_ID;
@@ -769,6 +809,20 @@ export function VaultPanel() {
           <div className="mt-2 text-xl font-semibold text-white">{formatUsdc(vaultIdleAssets)}</div>
         </div>
       </div>
+
+      {/* Executor on-chain holdings — shown immediately after deposit tx confirms (no indexer delay) */}
+      {hasBaseDeployment && executorHoldings !== null && executorHoldings > 0n && (
+        <div className="mt-3 rounded-2xl border border-emerald-400/20 bg-emerald-400/10 p-4">
+          <div className="text-xs text-emerald-200/70">Executor Holdings (on-chain, live)</div>
+          <div className="mt-2 text-xl font-semibold text-emerald-100">
+            {executorHoldings.toString()} receipt token units
+          </div>
+          <div className="mt-1 text-xs text-emerald-200/50">
+            Balance of executor{" "}
+            <code className="font-mono">{executorDeployment.executor}</code> across all yield targets
+          </div>
+        </div>
+      )}
 
       {/* Warning if vault not deployed */}
       {!hasBaseDeployment && !isLocalDemo && (

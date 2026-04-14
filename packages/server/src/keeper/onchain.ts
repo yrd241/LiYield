@@ -18,6 +18,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 
 import { rpcUrlForChain, serverConfig } from "../config.js";
+import type { EarnPortfolioPosition } from "../types.js";
 import { defineLocalChain } from "./chain.js";
 
 export type KeeperDeployment = {
@@ -32,6 +33,12 @@ export type KeeperDeployment = {
   vault: string;
   settlementIndex: string;
   yieldSwapMarket: string;
+};
+
+type ExecutorDeployment = {
+  chainId?: number;
+  executor: string;
+  vault?: string;
 };
 
 export type VaultManagedPosition = {
@@ -213,6 +220,7 @@ const yieldSwapMarketKeeperAbi = [
 const publicClients = new Map<number, ReturnType<typeof createPublicClient>>();
 const walletClients = new Map<number, ReturnType<typeof createWalletClient>>();
 let deploymentCache: KeeperDeployment | null = null;
+let executorDeploymentCache: ExecutorDeployment | null = null;
 
 /** Supports `http(s)://` and `ws(s)://` RPC URLs (e.g. drpc WebSocket on Base). */
 export function transportFromRpcUrl(url: string): Transport {
@@ -257,6 +265,38 @@ export function loadKeeperDeployment(): KeeperDeployment {
   return deploymentCache;
 }
 
+function executorDeploymentPath(): string {
+  const configured = process.env.LIYIELD_EXECUTOR_DEPLOYMENT_FILE?.trim();
+  if (configured) {
+    if (isAbsolute(configured)) return configured;
+    return join(process.cwd(), configured);
+  }
+
+  const candidates = [
+    join(process.cwd(), "packages", "contracts", "deployments", "executor.json"),
+    join(process.cwd(), "..", "..", "packages", "contracts", "deployments", "executor.json"),
+    join(process.cwd(), "apps", "web", "src", "lib", "generated", "executor.json"),
+    join(process.cwd(), "..", "..", "apps", "web", "src", "lib", "generated", "executor.json"),
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return candidates[0];
+}
+
+export function loadExecutorDeployment(): ExecutorDeployment | null {
+  if (executorDeploymentCache) return executorDeploymentCache;
+  const p = executorDeploymentPath();
+  if (!existsSync(p)) return null;
+  try {
+    const raw = readFileSync(p, "utf8");
+    executorDeploymentCache = JSON.parse(raw) as ExecutorDeployment;
+    return executorDeploymentCache;
+  } catch {
+    return null;
+  }
+}
+
 export function keeperAccount() {
   if (!serverConfig.keeperPrivateKey) {
     throw new Error("LIYIELD_KEEPER_PRIVATE_KEY is not configured");
@@ -272,6 +312,10 @@ export function keeperAccount() {
 export function keeperExecutorAddress(): Address {
   if (serverConfig.keeperExecutorAddress) {
     return getAddress(serverConfig.keeperExecutorAddress);
+  }
+  const dep = loadExecutorDeployment();
+  if (dep?.executor) {
+    return getAddress(dep.executor);
   }
   return keeperAccount().address;
 }
@@ -643,4 +687,74 @@ export async function ensureTokenAllowance(input: {
     chain: chainForId(input.chainId),
   });
   await publicClient(input.chainId).waitForTransactionReceipt({ hash });
+}
+
+export type OnchainPositionTarget = {
+  chainId: number;
+  toToken: string;
+  targetId: string;
+};
+
+export async function readExecutorOnchainPositions(
+  executorAddress: string,
+  targets: OnchainPositionTarget[]
+): Promise<EarnPortfolioPosition[]> {
+  const executor = getAddress(executorAddress);
+
+  const byChain = new Map<number, OnchainPositionTarget[]>();
+  for (const t of targets) {
+    const list = byChain.get(t.chainId) ?? [];
+    list.push(t);
+    byChain.set(t.chainId, list);
+  }
+
+  const positions: EarnPortfolioPosition[] = [];
+
+  for (const [chainId, chainTargets] of byChain) {
+    const client = publicClient(chainId);
+    // Avoid viem multicall here: our chain definitions are minimal and may not
+    // configure Multicall3 addresses, which causes multicall() to throw and
+    // silently zero-out exit sizing. Individual calls are slower but robust.
+    const results = await Promise.allSettled(
+      chainTargets.map((t) =>
+        client.readContract({
+          address: getAddress(t.toToken),
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [executor],
+        }) as Promise<bigint>
+      )
+    );
+
+    for (let i = 0; i < chainTargets.length; i++) {
+      const t = chainTargets[i];
+      const r = results[i];
+      if (!r || r.status === "rejected") {
+        console.warn(
+          `[keeper] balanceOf failed token=${t.toToken} chainId=${chainId}:`,
+          r && r.status === "rejected" ? r.reason : "unknown error"
+        );
+        continue;
+      }
+      positions.push({
+        chainId,
+        protocolName: "",
+        assetAddress: getAddress(t.toToken),
+        assetSymbol: "",
+        balanceNative: (r.value ?? 0n).toString(),
+        balanceUsd: "0",
+      });
+    }
+  }
+
+  // Deduplicate: same (chainId, assetAddress) → keep highest balance
+  const seen = new Map<string, EarnPortfolioPosition>();
+  for (const pos of positions) {
+    const key = `${pos.chainId}:${pos.assetAddress.toLowerCase()}`;
+    const existing = seen.get(key);
+    if (!existing || BigInt(pos.balanceNative) > BigInt(existing.balanceNative)) {
+      seen.set(key, pos);
+    }
+  }
+  return [...seen.values()];
 }
