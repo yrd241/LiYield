@@ -34,43 +34,27 @@ async function termStoreOptions() {
   return { filePath: join(dir, "terms.sqlite") };
 }
 
-test("buildLifiPortfolioValuationReport maps LI.FI portfolio values onto managed positions", async () => {
+test("buildLifiPortfolioValuationReport values onchain token balances with live prices", async () => {
   const previous = serverConfig.dynamicUniverseEnabled;
   serverConfig.dynamicUniverseEnabled = false;
   try {
-  const morpho = getTargetById("morpho-steakhouse-usdc-base");
-  const renzo = getTargetById("renzo-ezeth-ethereum");
-  const { owner, report } = await buildLifiPortfolioValuationReport("liyield-core", {
-    now: () => new Date("2026-04-11T00:00:00.000Z"),
-    portfolioOwner: () => "0xportfolio",
-    portfolioFetcher: async () => [
-      {
+    const morpho = getTargetById("morpho-steakhouse-usdc-base");
+    const { owner, report } = await buildLifiPortfolioValuationReport("liyield-core", {
+      now: () => new Date("2026-04-11T00:00:00.000Z"),
+      portfolioOwner: () => "0xoracle",
+      assetDecimalsReader: async () => 6,
+      tokenDecimalsReader: async () => 18,
+      tokenBalanceReader: async () => 100000000000000000000n,
+      tokenFetcher: async () => ({
+        address: morpho.toToken,
         chainId: morpho.chainId,
-        protocolName: morpho.protocol,
-        assetAddress: morpho.toToken,
-        assetSymbol: "USDC",
-        balanceUsd: "150",
-        balanceNative: "150",
-      },
-      {
-        chainId: renzo.chainId,
-        protocolName: renzo.protocol,
-        assetAddress: renzo.toToken,
-        assetSymbol: "ezETH",
-        balanceUsd: "90",
-        balanceNative: "90",
-      },
-      {
-        chainId: 1,
-        protocolName: morpho.protocol,
-        assetAddress: morpho.toToken,
-        assetSymbol: "USDC",
-        balanceUsd: "999",
-        balanceNative: "999",
-      },
-    ],
-    managedPositionsReader: async (targetId) => {
-      if (targetId === morpho.id) {
+        symbol: "mUSDC",
+        decimals: 18,
+        priceUSD: "1.2",
+      }),
+      earnVaultFetcher: async () => null,
+      managedPositionsReader: async (targetId) => {
+        if (targetId !== morpho.id) return [];
         return [
           {
             positionId: 1n,
@@ -97,38 +81,139 @@ test("buildLifiPortfolioValuationReport maps LI.FI portfolio values onto managed
             status: 1,
           },
         ];
-      }
-      if (targetId === renzo.id) {
+      },
+    });
+
+    assert.equal(owner, "0xoracle");
+    assert.equal(report.computedAt, "2026-04-11T00:00:00.000Z");
+    assert.deepEqual(report.positions, [
+      { positionId: "1", targetId: morpho.id, value: "72000000" },
+      { positionId: "2", targetId: morpho.id, value: "48000000" },
+    ]);
+    assert.deepEqual(report.targets, [
+      { targetId: morpho.id, value: "120000000" },
+    ]);
+  } finally {
+    serverConfig.dynamicUniverseEnabled = previous;
+  }
+});
+
+test("buildLifiPortfolioValuationReport deduplicates balanceOf reads for shared executors", async () => {
+  const previous = serverConfig.dynamicUniverseEnabled;
+  serverConfig.dynamicUniverseEnabled = false;
+  try {
+    const morpho = getTargetById("morpho-steakhouse-usdc-base");
+    const balanceCalls: string[] = [];
+    const { report } = await buildLifiPortfolioValuationReport("liyield-core", {
+      now: () => new Date("2026-04-11T00:00:00.000Z"),
+      portfolioOwner: () => "0xoracle",
+      assetDecimalsReader: async () => 6,
+      tokenDecimalsReader: async () => 18,
+      tokenBalanceReader: async (_chainId, _token, holder) => {
+        balanceCalls.push(holder);
+        return 50000000000000000000n;
+      },
+      tokenFetcher: async () => ({
+        address: morpho.toToken,
+        chainId: morpho.chainId,
+        symbol: "mUSDC",
+        decimals: 18,
+        priceUSD: "2",
+      }),
+      earnVaultFetcher: async () => null,
+      managedPositionsReader: async (targetId) => {
+        if (targetId !== morpho.id) return [];
         return [
           {
-            positionId: 3n,
-            targetId: "0x02",
-            destinationChainId: BigInt(renzo.chainId),
-            executor: "0x0000000000000000000000000000000000000002",
-            externalPositionId: "0x03",
-            principalAssets: 25n,
-            reportedValue: 0n,
+            positionId: 1n,
+            targetId: "0x01",
+            destinationChainId: BigInt(morpho.chainId),
+            executor: "0x0000000000000000000000000000000000000001",
+            externalPositionId: "0x01",
+            principalAssets: 60n,
+            reportedValue: 60n,
+            openedAt: 0n,
+            lastUpdated: 0n,
+            status: 1,
+          },
+          {
+            positionId: 2n,
+            targetId: "0x01",
+            destinationChainId: BigInt(morpho.chainId),
+            executor: "0x0000000000000000000000000000000000000001",
+            externalPositionId: "0x02",
+            principalAssets: 40n,
+            reportedValue: 40n,
             openedAt: 0n,
             lastUpdated: 0n,
             status: 1,
           },
         ];
-      }
-      return [];
-    },
-  });
+      },
+    });
 
-  assert.equal(owner, "0xportfolio");
-  assert.equal(report.computedAt, "2026-04-11T00:00:00.000Z");
-  assert.deepEqual(report.positions, [
-    { positionId: "1", targetId: morpho.id, value: "90000000000000000000" },
-    { positionId: "2", targetId: morpho.id, value: "60000000000000000000" },
-    { positionId: "3", targetId: renzo.id, value: "90000000000000000000" },
-  ]);
-  assert.deepEqual(report.targets, [
-    { targetId: morpho.id, value: "150000000000000000000" },
-    { targetId: renzo.id, value: "90000000000000000000" },
-  ]);
+    assert.deepEqual(balanceCalls, ["0x0000000000000000000000000000000000000001"]);
+    assert.deepEqual(report.positions, [
+      { positionId: "1", targetId: morpho.id, value: "60000000" },
+      { positionId: "2", targetId: morpho.id, value: "40000000" },
+    ]);
+    assert.deepEqual(report.targets, [{ targetId: morpho.id, value: "100000000" }]);
+  } finally {
+    serverConfig.dynamicUniverseEnabled = previous;
+  }
+});
+
+test("buildLifiPortfolioValuationReport falls back to onchain reported values when balanceOf pricing is unavailable", async () => {
+  const previous = serverConfig.dynamicUniverseEnabled;
+  serverConfig.dynamicUniverseEnabled = false;
+  try {
+    const morpho = getTargetById("morpho-steakhouse-usdc-base");
+    const { report } = await buildLifiPortfolioValuationReport("liyield-core", {
+      now: () => new Date("2026-04-11T00:00:00.000Z"),
+      portfolioOwner: () => "0xoracle",
+      tokenDecimalsReader: async () => null,
+      tokenBalanceReader: async () => null,
+      tokenFetcher: async () => null,
+      earnVaultFetcher: async () => null,
+      assetDecimalsReader: async () => 6,
+      managedPositionsReader: async (targetId) => {
+        if (targetId !== morpho.id) return [];
+        return [
+          {
+            positionId: 1n,
+            targetId: "0x01",
+            destinationChainId: BigInt(morpho.chainId),
+            executor: "0x0000000000000000000000000000000000000001",
+            externalPositionId: "0x01",
+            principalAssets: 60n,
+            reportedValue: 90n,
+            openedAt: 0n,
+            lastUpdated: 0n,
+            status: 1,
+          },
+          {
+            positionId: 2n,
+            targetId: "0x01",
+            destinationChainId: BigInt(morpho.chainId),
+            executor: "0x0000000000000000000000000000000000000001",
+            externalPositionId: "0x02",
+            principalAssets: 40n,
+            reportedValue: 60n,
+            openedAt: 0n,
+            lastUpdated: 0n,
+            status: 1,
+          },
+        ];
+      },
+    });
+
+    assert.deepEqual(report.positions, [
+      { positionId: "1", targetId: morpho.id, value: "90" },
+      { positionId: "2", targetId: morpho.id, value: "60" },
+    ]);
+    assert.deepEqual(report.targets, [
+      { targetId: morpho.id, value: "150" },
+    ]);
   } finally {
     serverConfig.dynamicUniverseEnabled = previous;
   }

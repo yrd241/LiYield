@@ -365,6 +365,23 @@ export async function readVaultTotalShares(): Promise<bigint> {
   })) as bigint;
 }
 
+export async function readTokenBalanceOnchain(
+  chainId: number,
+  tokenAddress: string,
+  holderAddress: string
+): Promise<bigint | null> {
+  try {
+    return (await publicClient(chainId).readContract({
+      address: getAddress(tokenAddress),
+      abi: erc20Abi,
+      functionName: "balanceOf",
+      args: [getAddress(holderAddress)],
+    })) as bigint;
+  } catch {
+    return null;
+  }
+}
+
 export function publicClient(chainId: number) {
   const cached = publicClients.get(chainId);
   if (cached) return cached;
