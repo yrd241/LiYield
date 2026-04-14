@@ -126,23 +126,23 @@ Server 启动后会按配置拉起这些 scheduler：
 
 ### 前端
 
-前端现在请求的是相对路径 `/api/...`。
+前端默认请求相对路径 `/api/...`。
 
-如果你设置了 `LIYIELD_API_PROXY_TARGET`，Next.js 会把 `/api/:path*` rewrite 到这个后端地址：
+如果你设置了 `NEXT_PUBLIC_API_BASE`，浏览器会直接请求这个 API 域名：
 
 ```bash
-LIYIELD_API_PROXY_TARGET=http://127.0.0.1:8787
+NEXT_PUBLIC_API_BASE=https://api.example.com
 ```
 
 如需本地覆盖：
 
 ```bash
 cd apps/web
-echo 'LIYIELD_API_PROXY_TARGET=http://127.0.0.1:8787' > .env.local
+echo 'NEXT_PUBLIC_API_BASE=http://127.0.0.1:8787' > .env.local
 ```
 
-如果没有设置 `LIYIELD_API_PROXY_TARGET`，Next.js 不会再默认回退到 `localhost`。
-这时 `/api` 需要由外层反向代理自己处理。
+如果没有设置 `NEXT_PUBLIC_API_BASE`，前端不会默认回退到 `localhost`。
+这时 `/api` 需要由同域名下的外层反向代理自己处理。
 
 前端开发端口由 `WEB_PORT` 控制，默认是 `3030`。
 这样即使部署环境里预先注入了后端用的 `PORT=8787`，也不会把 Next.js 前端一起带到 `8787`。
@@ -152,8 +152,8 @@ cd apps/web
 echo 'WEB_PORT=3030' >> .env.local
 ```
 
-如果你打开的是 `http://localhost:3030` 前端页面，浏览器里应看到请求先命中当前站点的 `/api/...`；只有在设置了 `LIYIELD_API_PROXY_TARGET` 时，Next.js 才会继续代理到后端。
-如果你直接打开的是 `http://localhost:8787` 后端页面，那么相对路径 `/api/...` 在浏览器里自然会解析成 `http://localhost:8787/api/...`。
+如果你打开的是 `http://localhost:3030` 且没有设置 `NEXT_PUBLIC_API_BASE`，浏览器里应看到请求命中当前站点的 `/api/...`。
+如果你设置了 `NEXT_PUBLIC_API_BASE=http://127.0.0.1:8787`，浏览器请求会直接变成 `http://127.0.0.1:8787/api/...`。
 
 ## Server 主要职责
 

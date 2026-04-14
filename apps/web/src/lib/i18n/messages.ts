@@ -35,7 +35,7 @@ export const messages: Record<Locale, MessageDict> = {
       "Strategy: {name}. Rebalances {cadence} using the top {topN} pools by trailing {lookback}-day yield.",
     home_apiErrorTitle: "API unreachable",
     home_apiErrorBody:
-      "Ensure /api is reverse-proxied to the server, or set LIYIELD_API_PROXY_TARGET for the Next.js server.",
+      "Ensure /api is reverse-proxied to the server, or set NEXT_PUBLIC_API_BASE for the web app.",
     home_navTitle_onchain: "Total Index NAV (on-chain vault)",
     home_navTitle_fallback: "Total Index NAV (configured model)",
     home_updated: "Updated:",
@@ -136,7 +136,7 @@ export const messages: Record<Locale, MessageDict> = {
       "策略：{name}。按 {cadence} 再平衡，选取过去 {lookback} 日收益排名前 {topN} 的资金池。",
     home_apiErrorTitle: "无法连接 API",
     home_apiErrorBody:
-      "请确认 /api 已反代到后端服务，或为 Next.js 服务设置 LIYIELD_API_PROXY_TARGET。",
+      "请确认 /api 已反代到后端服务，或为前端设置 NEXT_PUBLIC_API_BASE。",
     home_navTitle_onchain: "指数总净值（链上金库）",
     home_navTitle_fallback: "指数总净值（配置估值）",
     home_updated: "更新：",
