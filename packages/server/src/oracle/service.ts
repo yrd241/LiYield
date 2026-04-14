@@ -1,7 +1,7 @@
 import { parseUnits } from "viem";
 
 import { defaultEtfId, serverConfig } from "../config.js";
-import { getEtfConfig, getStrategyConfig, resolveCandidateTargets } from "../services/etfRegistry.js";
+import { getEtfConfig, getStrategyConfig, getTargetById, resolveCandidateTargets } from "../services/etfRegistry.js";
 import { fetchEarnPortfolioPositions } from "../services/earn.js";
 import {
   appendSettlementReport,
@@ -200,7 +200,31 @@ export async function buildLifiPortfolioValuationReport(
 ): Promise<{ owner: string; report: ValuationReport }> {
   const etf = getEtfConfig(etfId);
   const strategy = getStrategyConfig(etf.strategyId);
-  const targets = await resolveCandidateTargets(strategy, serverConfig.lifiCacheTtlMs);
+  // IMPORTANT: valuation must include both dynamically discovered targets *and* the strategy's
+  // statically configured candidate ids. Vault-managed positions are keyed by `targetId` and
+  // can be created under a previous universe snapshot. If we only value the latest discovered
+  // ids, we can fail to find any active positions and incorrectly fall back NAV to static.
+  const [dynamicTargets, staticTargets] = await Promise.all([
+    resolveCandidateTargets(strategy, serverConfig.lifiCacheTtlMs),
+    Promise.resolve(
+      strategy.candidateTargetIds
+        .map((id) => {
+          try {
+            return getTargetById(id);
+          } catch {
+            return null;
+          }
+        })
+        .filter((t): t is NonNullable<typeof t> => Boolean(t))
+    ),
+  ]);
+  const targets = (() => {
+    const deduped = new Map<string, (typeof dynamicTargets)[number]>();
+    // Prefer dynamic metadata when ids overlap (same id).
+    for (const t of staticTargets) deduped.set(t.id, t);
+    for (const t of dynamicTargets) deduped.set(t.id, t);
+    return [...deduped.values()];
+  })();
   const owner = deps.portfolioOwner?.() ?? oraclePortfolioOwner();
   const portfolioFetcher = deps.portfolioFetcher ?? fetchEarnPortfolioPositions;
   const managedPositionsReader = deps.managedPositionsReader ?? readManagedPositionsByTarget;
@@ -215,7 +239,7 @@ export async function buildLifiPortfolioValuationReport(
     if (activePositions.length === 0) continue;
 
     const targetIdLower = target.id.toLowerCase();
-    const projectLower = String(target.protocol ?? target.project ?? "").toLowerCase();
+    const projectLower = String(target.protocol ?? "").toLowerCase();
     const toTokenLower = target.toToken.toLowerCase();
     const matched = portfolio.find((position) => {
       if (position.chainId !== target.chainId) return false;
