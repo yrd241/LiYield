@@ -126,18 +126,34 @@ These are enabled by default unless the corresponding `LIYIELD_*_ENABLED` variab
 
 ### Web app
 
-The frontend uses:
+The frontend calls relative `/api/...` paths.
+
+If you set `LIYIELD_API_PROXY_TARGET`, Next.js rewrites `/api/:path*` to that backend target:
 
 ```bash
-NEXT_PUBLIC_API_BASE=http://localhost:8787
+LIYIELD_API_PROXY_TARGET=http://127.0.0.1:8787
 ```
 
 For local override:
 
 ```bash
 cd apps/web
-echo 'NEXT_PUBLIC_API_BASE=http://localhost:8787' > .env.local
+echo 'LIYIELD_API_PROXY_TARGET=http://127.0.0.1:8787' > .env.local
 ```
+
+If `LIYIELD_API_PROXY_TARGET` is not set, Next.js does not default to `localhost`.
+In that case, `/api` must be handled by your external reverse proxy.
+
+The web dev server port is controlled by `WEB_PORT` and defaults to `3030`.
+This is intentionally separate from the backend `PORT` env var, so a deployment environment that sets `PORT=8787` does not force Next.js onto the backend port.
+
+```bash
+cd apps/web
+echo 'WEB_PORT=3030' >> .env.local
+```
+
+If you open the page on `http://localhost:3030`, browser requests should appear as `/api/...` on the web origin and only be proxied by Next.js when `LIYIELD_API_PROXY_TARGET` is set.
+If you open the backend directly on `http://localhost:8787`, relative `/api/...` requests naturally resolve to `http://localhost:8787/api/...`.
 
 ## Main Server Responsibilities
 
