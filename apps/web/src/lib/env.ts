@@ -3,9 +3,11 @@ function trimTrailingSlash(value: string): string {
 }
 
 const configuredApiBase = trimTrailingSlash(process.env.NEXT_PUBLIC_API_BASE?.trim() ?? "");
+const configuredExecutorAddress = process.env.NEXT_PUBLIC_KEEPER_EXECUTOR_ADDRESS?.trim() ?? "";
 
 export const env = {
   apiBase: configuredApiBase,
+  keeperExecutorAddress: configuredExecutorAddress,
 } as const;
 
 export function apiUrl(path: string): string {
