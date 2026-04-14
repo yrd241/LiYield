@@ -731,10 +731,24 @@ function runDeployVault(args: ParsedArgs) {
   console.log(`Deployment manifest written to ${output}`);
 
   if (flagBoolean(args, "sync-web")) {
+    // `deploy-vault` is often used on Base to iterate on the vault without the market.
+    // The web app reads Base vault address from `contracts.base.json`, so keep it in sync
+    // unless the user explicitly chose a different web output file.
+    let alsoSyncBase = false;
+    try {
+      const raw = readFileSync(output, "utf8");
+      const parsed = JSON.parse(raw) as { chainId?: number };
+      alsoSyncBase = parsed.chainId === 8453 && !flagValue(args, "web-output");
+    } catch {
+      // ignore: if we can't parse, fall back to the original single sync behavior.
+    }
     syncDeploymentManifest(
       output,
       flagValue(args, "web-output") ?? defaultWebVaultOnlyDeploymentPath,
     );
+    if (alsoSyncBase) {
+      syncDeploymentManifest(output, defaultWebBaseDeploymentPath);
+    }
   }
 }
 
