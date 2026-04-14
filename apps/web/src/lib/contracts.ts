@@ -17,8 +17,7 @@ export const demoDeployment = deployment as {
 export const baseContractDeployment = baseDeployment as {
   chainId: number;
   deployer: string;
-  termLabel: string;
-  termId: Hex;
+  mockErc20: string;
   usdc: string;
   vault: string;
   settlementIndex: string;
