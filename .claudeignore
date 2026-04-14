@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build outputs
+apps/web/.next/
+packages/contracts/out/
+packages/contracts/cache/
+packages/contracts/broadcast/
+packages/contracts/deployments/
+
+# Lock files
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# IDE / editor config
+.cursor/
+.vscode/
+.idea/
+
+# Docs (verbose, rarely needed for coding tasks)
+*.md
+!CLAUDE.md
+
+# Large binary / generated assets
+apps/web/public/
+**/*.png
+**/*.jpg
+**/*.jpeg
+**/*.gif
+**/*.svg
+**/*.ico
+**/*.woff
+**/*.woff2
+**/*.ttf
+
+# Env / secrets
+.env*
+
+# OS artifacts
+.DS_Store

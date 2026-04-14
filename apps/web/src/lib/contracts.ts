@@ -149,6 +149,13 @@ export const liYieldVaultAbi = [
   },
   {
     type: "function",
+    name: "maxRedeem",
+    stateMutability: "view",
+    inputs: [{ name: "owner", type: "address" }],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
     name: "redeem",
     stateMutability: "nonpayable",
     inputs: [
@@ -157,6 +164,43 @@ export const liYieldVaultAbi = [
       { name: "owner", type: "address" },
     ],
     outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "requestRedeem",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "shares", type: "uint256" },
+      { name: "receiver", type: "address" },
+    ],
+    outputs: [{ name: "requestId", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "cancelRedeem",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "requestId", type: "uint256" }],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "getPendingRedeemRequestIds",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256[]" }],
+  },
+  {
+    type: "function",
+    name: "redeemRequests",
+    stateMutability: "view",
+    inputs: [{ name: "requestId", type: "uint256" }],
+    outputs: [
+      { name: "owner", type: "address" },
+      { name: "receiver", type: "address" },
+      { name: "shares", type: "uint256" },
+      { name: "requestedAt", type: "uint256" },
+      { name: "status", type: "uint8" },
+    ],
   },
   {
     type: "function",

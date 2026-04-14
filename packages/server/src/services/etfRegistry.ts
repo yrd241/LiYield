@@ -178,21 +178,29 @@ export async function resolveCandidateTargets(
     return targets.filter((t) => t.chainId === serverConfig.baseOnlyChainId);
   };
 
+  const staticTargets = filterByChain(strategy.candidateTargetIds.map(getTargetById));
+
   const dynamicTargets = serverConfig.dynamicUniverseEnabled
     ? await resolveDynamicUniverseFromEarn(strategy, cacheTtlMs)
     : [];
   if (dynamicTargets.length > 0) {
     const filteredDynamicTargets = filterByChain(dynamicTargets);
-    registerTargets(filteredDynamicTargets);
-    return filteredDynamicTargets;
+    // IMPORTANT: even when dynamic discovery succeeds, keep the static candidate set.
+    // Vault-managed positions are keyed by the string `targetId` used at deploy time;
+    // if we only return the latest discovered ids, keepers/oracles may miss active positions
+    // created under a previous (static) universe snapshot.
+    const deduped = new Map<string, EarnTargetConfig>();
+    for (const t of staticTargets) deduped.set(t.id, t);
+    for (const t of filteredDynamicTargets) deduped.set(t.id, t);
+    const merged = [...deduped.values()];
+    registerTargets(merged);
+    return merged;
   }
 
   if (strategy.dynamicUniverse?.fallbackToStatic === false && strategy.dynamicUniverse) {
     return [];
   }
 
-  const staticTargets = strategy.candidateTargetIds.map(getTargetById);
-  const filteredStaticTargets = filterByChain(staticTargets);
-  registerTargets(filteredStaticTargets);
-  return filteredStaticTargets;
+  registerTargets(staticTargets);
+  return staticTargets;
 }

@@ -74,7 +74,18 @@ startKeeperScheduler(async () => {
     // Without these, runs will fail with "keeper execution adapter not configured".
     const keeperExecution = createDefaultKeeperExecutionDeps();
     try {
-      await runRedeemFulfillmentCycle();
+      const redeemResult = await runRedeemFulfillmentCycle();
+      // If we cannot fulfill pending redeem requests due to insufficient idle liquidity,
+      // proactively trigger an exit-only keeper cycle to divest and free idle assets.
+      if ("insufficientIdle" in redeemResult && redeemResult.insufficientIdle) {
+        console.warn(
+          `[RedeemQueue] Insufficient idle assets (need=${redeemResult.assetsNeeded} idle=${redeemResult.idleAvailable}). Triggering exit-only divestment cycle.`
+        );
+        for (const etf of listEtfs()) {
+          const result = await runKeeperCycle(etf.id, { keeperExecution }, { dryRun: false, skipEnter: true, forceExitAll: true });
+          await persistKeeperRun(result.exitRun);
+        }
+      }
     } catch (err) {
       console.warn(`[RedeemQueue] Fulfillment cycle skipped: ${err instanceof Error ? err.message : String(err)}`);
     }

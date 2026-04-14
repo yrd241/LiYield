@@ -306,6 +306,13 @@ export function VaultPanel() {
         functionName: "availableIdleAssets",
         chainId: BASE_CHAIN_ID,
       },
+      {
+        address: VAULT_BASE_ADDRESS,
+        abi: liYieldVaultAbi,
+        functionName: "maxRedeem",
+        args: [user],
+        chainId: BASE_CHAIN_ID,
+      },
     ],
     query: { enabled: isConnected && hasBaseDeployment },
   });
@@ -361,6 +368,7 @@ export function VaultPanel() {
   const baseUsdcBalance = baseReads.data?.[0].result as bigint | undefined;
   const liYieldBalance = baseReads.data?.[1].result as bigint | undefined;
   const vaultIdleAssets = baseReads.data?.[2].result as bigint | undefined;
+  const maxRedeemShares = baseReads.data?.[3].result as bigint | undefined;
 
   const sourceUsdcBalance = isBase ? baseUsdcBalance : crossChainUsdcBalance;
   const demoTokenBalance = demoBalanceReads.data?.[0].result as bigint | undefined;
@@ -679,13 +687,34 @@ export function VaultPanel() {
       if (connectedChainId !== BASE_CHAIN_ID) {
         await switchChainAsync({ chainId: BASE_CHAIN_ID });
       }
-      const hash = await writeContractAsync({
-        address: VAULT_BASE_ADDRESS,
-        abi: liYieldVaultAbi,
-        functionName: "redeem",
-        args: [redeemAmount, address, address],
-        chainId: BASE_CHAIN_ID,
-      });
+      const shouldQueue =
+        // If maxRedeem is known and the requested shares exceed it, redeem would revert due to idle constraints.
+        (maxRedeemShares !== undefined && redeemAmount > maxRedeemShares) ||
+        // Extra guard: if we can read idle and preview, queue when idle is clearly insufficient.
+        (vaultIdleAssets !== undefined &&
+          (await readContract(wagmiConfig, {
+            address: VAULT_BASE_ADDRESS,
+            abi: liYieldVaultAbi,
+            functionName: "previewRedeem",
+            args: [redeemAmount],
+            chainId: BASE_CHAIN_ID,
+          }).catch(() => ZERO)) > vaultIdleAssets);
+
+      const hash = shouldQueue
+        ? await writeContractAsync({
+            address: VAULT_BASE_ADDRESS,
+            abi: liYieldVaultAbi,
+            functionName: "requestRedeem",
+            args: [redeemAmount, address],
+            chainId: BASE_CHAIN_ID,
+          })
+        : await writeContractAsync({
+            address: VAULT_BASE_ADDRESS,
+            abi: liYieldVaultAbi,
+            functionName: "redeem",
+            args: [redeemAmount, address, address],
+            chainId: BASE_CHAIN_ID,
+          });
       setLocalHash(hash);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Redeem failed";
