@@ -1,5 +1,6 @@
 "use client";
 
+import "../lib/normalizeLocalStorage";
 import "@rainbow-me/rainbowkit/styles.css";
 import { RainbowKitProvider, connectorsForWallets, lightTheme } from "@rainbow-me/rainbowkit";
 import { baseAccount, coinbaseWallet, injectedWallet, safeWallet } from "@rainbow-me/rainbowkit/wallets";
