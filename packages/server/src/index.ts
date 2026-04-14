@@ -4,6 +4,7 @@ import { createApp } from "./app.js";
 import { rpcUrlForChain, serverConfig } from "./config.js";
 import { getKeeperDeploymentPath, loadKeeperDeployment } from "./keeper/onchain.js";
 import { runKeeperCycle } from "./keeper/orchestrator.js";
+import { runRedeemFulfillmentCycle } from "./keeper/redeemQueue.js";
 import { persistKeeperRun, reconcileStoredKeeperRuns, startKeeperScheduler } from "./keeper/service.js";
 import { runMarketOracleCycle, startMarketOracleScheduler } from "./oracle/market.js";
 import {
@@ -20,7 +21,6 @@ import {
   startOracleScheduler,
 } from "./oracle/service.js";
 import { readYieldSwapOpenPositionsForTerm, settleYieldSwapPositionOnchain } from "./keeper/onchain.js";
-import { runRedeemFulfillmentCycle } from "./keeper/redeemQueue.js";
 import { startEarnSnapshotScheduler } from "./services/earnSnapshot.js";
 import { listEtfs } from "./services/etfRegistry.js";
 import { startAutoRefreshScheduler } from "./services/refresh.js";
@@ -82,7 +82,11 @@ startKeeperScheduler(async () => {
           `[RedeemQueue] Insufficient idle assets (need=${redeemResult.assetsNeeded} idle=${redeemResult.idleAvailable}). Triggering exit-only divestment cycle.`
         );
         for (const etf of listEtfs()) {
-          const result = await runKeeperCycle(etf.id, { keeperExecution }, { dryRun: false, skipEnter: true, forceExitAll: true });
+          const result = await runKeeperCycle(
+            etf.id,
+            { keeperExecution },
+            { dryRun: false, skipEnter: true, forceExitAll: true }
+          );
           await persistKeeperRun(result.exitRun);
         }
       }
