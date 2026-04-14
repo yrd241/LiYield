@@ -155,6 +155,7 @@ export function VaultPanel() {
   const [redeemInput, setRedeemInput] = useState("");
   const [depositStep, setDepositStep] = useState<DepositStep>("idle");
   const [executorHoldings, setExecutorHoldings] = useState<bigint | null>(null);
+  const [lastRedeemKind, setLastRedeemKind] = useState<"redeem" | "requestRedeem" | null>(null);
 
   const sourceChainId =
     isConnected && connectedChainId !== undefined ? connectedChainId : BASE_CHAIN_ID;
@@ -376,6 +377,13 @@ export function VaultPanel() {
   const liYieldBalance = baseReads.data?.[1].result as bigint | undefined;
   const vaultIdleAssets = baseReads.data?.[2].result as bigint | undefined;
   const maxRedeemShares = baseReads.data?.[3].result as bigint | undefined;
+
+  const willQueueRedeem = useMemo(() => {
+    if (!isConnected || !hasBaseDeployment || !address) return false;
+    if (redeemAmount <= ZERO) return false;
+    if (maxRedeemShares === undefined) return false;
+    return redeemAmount > maxRedeemShares;
+  }, [isConnected, address, redeemAmount, maxRedeemShares]);
 
   const sourceUsdcBalance = isBase ? baseUsdcBalance : crossChainUsdcBalance;
   const demoTokenBalance = demoBalanceReads.data?.[0].result as bigint | undefined;
@@ -695,9 +703,7 @@ export function VaultPanel() {
         await switchChainAsync({ chainId: BASE_CHAIN_ID });
       }
       const shouldQueue =
-        // If maxRedeem is known and the requested shares exceed it, redeem would revert due to idle constraints.
         (maxRedeemShares !== undefined && redeemAmount > maxRedeemShares) ||
-        // Extra guard: if we can read idle and preview, queue when idle is clearly insufficient.
         (vaultIdleAssets !== undefined &&
           (await readContract(wagmiConfig, {
             address: VAULT_BASE_ADDRESS,
@@ -707,6 +713,7 @@ export function VaultPanel() {
             chainId: BASE_CHAIN_ID,
           }).catch(() => ZERO)) > vaultIdleAssets);
 
+      setLastRedeemKind(shouldQueue ? "requestRedeem" : "redeem");
       const hash = shouldQueue
         ? await writeContractAsync({
             address: VAULT_BASE_ADDRESS,
@@ -727,6 +734,7 @@ export function VaultPanel() {
       const message = err instanceof Error ? err.message : "Redeem failed";
       setVaultActionError(message);
       console.error("[VaultPanel] redeem", err);
+      setLastRedeemKind(null);
     }
   }
 
@@ -966,6 +974,14 @@ export function VaultPanel() {
         <div className="rounded-2xl border border-white/10 p-4">
           <div className="text-sm font-medium text-white">{t("vault_redeemCard")}</div>
           <div className="mt-1 text-xs text-white/40">{t("vault_redeemSub")}</div>
+          {isConnected && hasBaseDeployment && maxRedeemShares !== undefined ? (
+            <div className="mt-2 text-xs text-white/50">
+              {t("vault_redeemHint_max")}{" "}
+              <span className="font-mono tabular-nums text-white/70">
+                {formatShares(maxRedeemShares)}
+              </span>
+            </div>
+          ) : null}
           <div className="mt-3 grid grid-cols-4 gap-2">
             {([25, 50, 75] as const).map((pct) => (
               <button
@@ -1038,7 +1054,7 @@ export function VaultPanel() {
             }
             className="mt-3 w-full rounded-xl bg-white/10 px-4 py-2.5 text-sm font-semibold text-white ring-1 ring-white/10 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {t("vault_redeemBtn")}
+            {willQueueRedeem ? t("vault_redeemBtn_queue") : t("vault_redeemBtn")}
           </button>
         </div>
       </div>
