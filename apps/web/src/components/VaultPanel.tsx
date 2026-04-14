@@ -263,7 +263,7 @@ export function VaultPanel() {
       {
         address: VAULT_BASE_ADDRESS,
         abi: liYieldVaultAbi,
-        functionName: "totalAssets",
+        functionName: "availableIdleAssets",
         chainId: BASE_CHAIN_ID,
       },
     ],
@@ -320,7 +320,7 @@ export function VaultPanel() {
 
   const baseUsdcBalance = baseReads.data?.[0].result as bigint | undefined;
   const liYieldBalance = baseReads.data?.[1].result as bigint | undefined;
-  const totalAssets = baseReads.data?.[2].result as bigint | undefined;
+  const vaultIdleAssets = baseReads.data?.[2].result as bigint | undefined;
 
   const sourceUsdcBalance = isBase ? baseUsdcBalance : crossChainUsdcBalance;
   const demoTokenBalance = demoBalanceReads.data?.[0].result as bigint | undefined;
@@ -766,7 +766,7 @@ export function VaultPanel() {
         </div>
         <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
           <div className="text-xs text-white/50">{t("vault_assets")}</div>
-          <div className="mt-2 text-xl font-semibold text-white">{formatUsdc(totalAssets)}</div>
+          <div className="mt-2 text-xl font-semibold text-white">{formatUsdc(vaultIdleAssets)}</div>
         </div>
       </div>
 

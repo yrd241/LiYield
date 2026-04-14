@@ -29,6 +29,7 @@ import {
 } from "./reporter.js";
 import { oraclePortfolioOwner } from "./onchain.js";
 import {
+  readVaultAssetDecimals,
   readManagedPositionsByTarget,
   type VaultManagedPosition,
   type YieldSwapPositionSnapshot,
@@ -152,8 +153,14 @@ export type OracleValuationCycleResult = {
   termSnapshot?: Awaited<ReturnType<typeof captureTermTrackedValuation>> | null;
 };
 
-function usdToAssetUnits(value: string): bigint {
-  return parseUnits(value, 18);
+/**
+ * Convert a USD string (Earn portfolio `balanceUsd`) into the vault asset units.
+ *
+ * Our vault accounting (`reportedValue`, `totalDeployedAssets`) is denominated in the underlying asset units
+ * (USDC on Base = 6 decimals). Using 18 decimals here inflates on-chain accounting by 1e12.
+ */
+function usdToAssetUnits(value: string, assetDecimals: number): bigint {
+  return parseUnits(value, assetDecimals);
 }
 
 function allocationBasis(position: VaultManagedPosition): bigint {
@@ -198,6 +205,7 @@ export async function buildLifiPortfolioValuationReport(
   const portfolioFetcher = deps.portfolioFetcher ?? fetchEarnPortfolioPositions;
   const managedPositionsReader = deps.managedPositionsReader ?? readManagedPositionsByTarget;
   const portfolio = await portfolioFetcher(owner, serverConfig.lifiCacheTtlMs);
+  const assetDecimals = await readVaultAssetDecimals();
   const now = deps.now?.() ?? new Date();
 
   const positionReports: PositionValueReport[] = [];
@@ -226,7 +234,7 @@ export async function buildLifiPortfolioValuationReport(
       }
       return false;
     });
-    const totalValue = usdToAssetUnits(matched?.balanceUsd ?? "0");
+    const totalValue = usdToAssetUnits(matched?.balanceUsd ?? "0", assetDecimals);
     const distributed = distributeTargetValue(activePositions, totalValue).map((position) => ({
       ...position,
       targetId: target.id,

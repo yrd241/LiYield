@@ -112,6 +112,13 @@ export const liYieldVaultAbi = [
   },
   {
     type: "function",
+    name: "availableIdleAssets",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
     name: "balanceOf",
     stateMutability: "view",
     inputs: [{ name: "account", type: "address" }],

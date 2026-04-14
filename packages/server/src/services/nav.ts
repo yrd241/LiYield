@@ -8,8 +8,6 @@ import {
   readVaultTotalShares,
 } from "../keeper/onchain.js";
 
-const USD_FIXED_POINT_DECIMALS = 18;
-
 function fixedPointToNumber(value: bigint, decimals: number): number {
   const negative = value < 0n;
   const normalized = negative ? -value : value;
@@ -21,8 +19,8 @@ function fixedPointToNumber(value: bigint, decimals: number): number {
   return Number(asString);
 }
 
-function valuationTargetsToUsdMap(report: Awaited<ReturnType<typeof readValuationReports>>[number]["report"]) {
-  return new Map(report.targets.map((target) => [target.targetId, fixedPointToNumber(BigInt(target.value), USD_FIXED_POINT_DECIMALS)]));
+function valuationTargetsToUsdMap(report: Awaited<ReturnType<typeof readValuationReports>>[number]["report"], assetDecimals: number) {
+  return new Map(report.targets.map((target) => [target.targetId, fixedPointToNumber(BigInt(target.value), assetDecimals)]));
 }
 
 export type LiveNavState = {
@@ -50,20 +48,21 @@ export async function resolveLiveNavState(
 ): Promise<LiveNavState> {
   const reports = await readValuationReports({ limit: 1 }, deps.reportStore);
   const latestReport = reports[0]?.report;
-  const targetValuesUsd = latestReport ? valuationTargetsToUsdMap(latestReport) : new Map<string, number>();
-  const investedNavUsd = latestReport
-    ? fixedPointToNumber(
-        latestReport.targets.reduce((sum, target) => sum + BigInt(target.value), 0n),
-        USD_FIXED_POINT_DECIMALS
-      )
-    : 0;
-
   const [idleAssetsRaw, assetDecimals, totalSharesRaw, shareDecimals] = await Promise.all([
     (deps.readInvestableAssets ?? readVaultInvestableAssets)(),
     (deps.readAssetDecimals ?? readVaultAssetDecimals)(),
     (deps.readTotalShares ?? readVaultTotalShares)(),
     (deps.readShareDecimals ?? readVaultShareDecimals)(),
   ]);
+
+  // Valuation reports are expressed in underlying asset units (e.g. USDC 6 decimals).
+  const targetValuesUsd = latestReport ? valuationTargetsToUsdMap(latestReport, assetDecimals) : new Map<string, number>();
+  const investedNavUsd = latestReport
+    ? fixedPointToNumber(
+        latestReport.targets.reduce((sum, target) => sum + BigInt(target.value), 0n),
+        assetDecimals
+      )
+    : 0;
 
   const idleAssetsUsd = fixedPointToNumber(idleAssetsRaw, assetDecimals);
   const totalShares = fixedPointToNumber(totalSharesRaw, shareDecimals) || fallback.totalShares;

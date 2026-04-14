@@ -596,6 +596,10 @@ Commands:
               (Base USDC vault; writes deployments/contracts.base.json by default)
   deploy-vault [--rpc-url URL] [--private-key KEY] [--output FILE] [--sync-web] [--verify] [--etherscan-api-key KEY]
                (vault + liYIELD only; set LIYIELD_VAULT_ASSET for underlying token)
+  deploy-market [--rpc-url URL] [--private-key KEY] [--deployment-file FILE] [--output FILE] [--sync-web] [--verify] [--etherscan-api-key KEY]
+               (SettlementIndex + YieldSwapMarket for an existing vault; defaults to deployments/contracts.vault-only.json)
+  deploy-yield-swap-market [--rpc-url URL] [--private-key KEY] [--deployment-file FILE] [--output FILE] [--sync-web] [--verify] [--etherscan-api-key KEY]
+               (deploy YieldSwapMarket only; requires vault + settlementIndex in manifest)
   deploy-executor [--rpc-url URL] [--private-key KEY] [--output FILE] [--sync-web] [--verify] [--etherscan-api-key KEY]
                   (deploy LiYieldExecutor; requires LIYIELD_VAULT + LIYIELD_LIFI_ROUTER; optional LIYIELD_EXECUTOR_TOKENS)
   sync-deployment [--from FILE] [--to FILE]
@@ -749,6 +753,98 @@ function runDeployVault(args: ParsedArgs) {
     if (alsoSyncBase) {
       syncDeploymentManifest(output, defaultWebBaseDeploymentPath);
     }
+  }
+}
+
+function runDeployMarket(args: ParsedArgs) {
+  const contractsDir = join(repoRoot, "packages/contracts");
+  const deploymentFile = resolveDeploymentPath(flagValue(args, "deployment-file") ?? defaultVaultOnlyDeploymentPath);
+  const deployment = loadDeployment(deploymentFile);
+  const output = flagValue(args, "output") ? resolvePath(flagValue(args, "output")!) : resolvePath(deploymentFile);
+  const etherscanKey = flagValue(args, "etherscan-api-key") ?? process.env.ETHERSCAN_API_KEY;
+
+  const usdc = (deployment as unknown as { usdc?: string }).usdc ?? deployment.mockErc20;
+  if (!deployment.vault || deployment.vault === zeroAddress) {
+    throw new Error(
+      `deploy-market requires an existing vault in ${deploymentFile}. Run deploy-vault first (or pass a manifest with "vault").`,
+    );
+  }
+
+  const env = {
+    ...process.env,
+    PRIVATE_KEY: resolvePrivateKey(args),
+    LIYIELD_DEPLOYMENT_OUTPUT_FILE: output,
+    LIYIELD_VAULT: deployment.vault,
+    ...(usdc ? { LIYIELD_USDC: usdc } : {}),
+  };
+  const forgeArgs = [
+    "script",
+    "script/DeployMarketOnly.s.sol:DeployMarketOnly",
+    "--rpc-url",
+    rpcUrl(args, deployment),
+    "--broadcast",
+    ...(flagBoolean(args, "verify") && etherscanKey ? ["--verify", "--etherscan-api-key", etherscanKey] : []),
+  ];
+
+  execFileSync("forge", forgeArgs, {
+    cwd: contractsDir,
+    env,
+    stdio: "inherit",
+  });
+
+  console.log(`Deployment manifest written to ${output}`);
+
+  if (flagBoolean(args, "sync-web")) {
+    syncDeploymentManifest(output, flagValue(args, "web-output") ?? defaultWebVaultOnlyDeploymentPath);
+  }
+}
+
+function runDeployYieldSwapMarket(args: ParsedArgs) {
+  const contractsDir = join(repoRoot, "packages/contracts");
+  const deploymentFile = resolveDeploymentPath(flagValue(args, "deployment-file") ?? defaultVaultOnlyDeploymentPath);
+  const deployment = loadDeployment(deploymentFile);
+  const output = flagValue(args, "output") ? resolvePath(flagValue(args, "output")!) : resolvePath(deploymentFile);
+  const etherscanKey = flagValue(args, "etherscan-api-key") ?? process.env.ETHERSCAN_API_KEY;
+
+  const usdc = (deployment as unknown as { usdc?: string }).usdc ?? deployment.mockErc20;
+  if (!deployment.vault || deployment.vault === zeroAddress) {
+    throw new Error(
+      `deploy-yield-swap-market requires an existing vault in ${deploymentFile}. Run deploy-vault first (or pass a manifest with "vault").`,
+    );
+  }
+  if (!deployment.settlementIndex || deployment.settlementIndex === zeroAddress) {
+    throw new Error(
+      `deploy-yield-swap-market requires an existing settlementIndex in ${deploymentFile}. Run deploy-market first (or pass a manifest with "settlementIndex").`,
+    );
+  }
+
+  const env = {
+    ...process.env,
+    PRIVATE_KEY: resolvePrivateKey(args),
+    LIYIELD_DEPLOYMENT_OUTPUT_FILE: output,
+    LIYIELD_VAULT: deployment.vault,
+    LIYIELD_SETTLEMENT_INDEX: deployment.settlementIndex,
+    ...(usdc ? { LIYIELD_USDC: usdc } : {}),
+  };
+  const forgeArgs = [
+    "script",
+    "script/DeployYieldSwapMarketOnly.s.sol:DeployYieldSwapMarketOnly",
+    "--rpc-url",
+    rpcUrl(args, deployment),
+    "--broadcast",
+    ...(flagBoolean(args, "verify") && etherscanKey ? ["--verify", "--etherscan-api-key", etherscanKey] : []),
+  ];
+
+  execFileSync("forge", forgeArgs, {
+    cwd: contractsDir,
+    env,
+    stdio: "inherit",
+  });
+
+  console.log(`Deployment manifest written to ${output}`);
+
+  if (flagBoolean(args, "sync-web")) {
+    syncDeploymentManifest(output, flagValue(args, "web-output") ?? defaultWebVaultOnlyDeploymentPath);
   }
 }
 
@@ -1112,6 +1208,12 @@ async function main() {
       return;
     case "deploy-vault":
       runDeployVault(args);
+      return;
+    case "deploy-market":
+      runDeployMarket(args);
+      return;
+    case "deploy-yield-swap-market":
+      runDeployYieldSwapMarket(args);
       return;
     case "deploy-executor":
       runDeployExecutor(args);
