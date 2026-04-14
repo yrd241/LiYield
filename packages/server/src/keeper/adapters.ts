@@ -20,7 +20,7 @@ const executorAbi = [
   {
     type: "function",
     name: "execute",
-    stateMutability: "nonpayable",
+    stateMutability: "payable",
     inputs: [
       { name: "token", type: "address" },
       { name: "amount", type: "uint256" },
@@ -63,6 +63,7 @@ export async function executeRouteOnchain(input: RouteExecutorInput): Promise<Ro
         targetIdHex(input.targetId),
         (tx.data ?? "0x") as Hex,
       ],
+      value: toBigIntOrUndefined(tx.value),
       account: keeperAccount(),
       chain: chainForId(chainId),
     });
@@ -136,6 +137,7 @@ export function createDefaultKeeperExecutionDeps(): KeeperExecutionDeps {
         destinationChainId: input.destinationChainId,
         externalPositionId: input.externalPositionId,
         lifiCalldata: input.lifiCalldata as Hex,
+        value: toBigIntOrUndefined(input.lifiValueWei),
       });
   }
   return deps;

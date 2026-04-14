@@ -135,7 +135,11 @@ function normalizeVault(raw: unknown): EarnVaultData {
 
 function unwrapVaultList(data: unknown): unknown[] {
   const record = asRecord(data);
-  return asArray(firstDefined(record.vaults, record.data, record.items, data));
+  // LI.FI Earn endpoints are not fully consistent in list key naming.
+  // Examples seen:
+  // - GET /earn/vaults         → { vaults: [...] } or { data/items: [...] }
+  // - GET /earn/portfolio/...  → { positions: [...] }
+  return asArray(firstDefined(record.vaults, record.positions, record.data, record.items, data));
 }
 
 function cacheKey(parts: UnknownRecord): string {

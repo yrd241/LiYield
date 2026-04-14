@@ -152,7 +152,7 @@ async function deriveNavLookbackRateBps(
 
 function usdToAtomic(value: number): bigint {
   if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`invalid collateralPriceUsd: ${value}`);
+    return 0n;
   }
   const scaled = Math.round(value * 1e8);
   return BigInt(scaled) * 10n ** 10n;
@@ -314,12 +314,15 @@ export async function runMarketOracleCycle(
   }
 
   let collateralPublication: MarketOraclePublishResult;
-  if (deps.publisher?.updateCollateralPriceUsd) {
+  const collateralAtomic = BigInt(update.collateralPriceUsdAtomic);
+  if (deps.publisher?.updateCollateralPriceUsd && collateralAtomic > 0n && update.collateralPriceUsd > 0) {
     const result = await deps.publisher.updateCollateralPriceUsd({
       collateralPriceUsd: update.collateralPriceUsd,
-      collateralPriceUsdAtomic: BigInt(update.collateralPriceUsdAtomic),
+      collateralPriceUsdAtomic: collateralAtomic,
     });
     collateralPublication = { kind: "collateralPrice", status: "published", txHash: result.txHash };
+  } else if (deps.publisher?.updateCollateralPriceUsd) {
+    collateralPublication = { kind: "collateralPrice", status: "skipped" };
   } else {
     collateralPublication = { kind: "collateralPrice", status: "skipped" };
   }

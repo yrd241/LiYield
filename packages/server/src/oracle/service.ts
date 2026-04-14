@@ -206,10 +206,26 @@ export async function buildLifiPortfolioValuationReport(
     const activePositions = await managedPositionsReader(target.id);
     if (activePositions.length === 0) continue;
 
-    const matched = portfolio.find(
-      (position) =>
-        position.chainId === target.chainId && position.assetAddress.toLowerCase() === target.toToken.toLowerCase()
-    );
+    const targetIdLower = target.id.toLowerCase();
+    const projectLower = String(target.protocol ?? target.project ?? "").toLowerCase();
+    const toTokenLower = target.toToken.toLowerCase();
+    const matched = portfolio.find((position) => {
+      if (position.chainId !== target.chainId) return false;
+      const assetAddressLower = position.assetAddress.toLowerCase();
+      const assetSymbolLower = (position.assetSymbol ?? "").toLowerCase();
+      const protocolLower = (position.protocolName ?? "").toLowerCase();
+
+      // Preferred: exact asset address match (toToken from target catalog).
+      if (assetAddressLower === toTokenLower) return true;
+
+      // Fallbacks: Earn portfolio sometimes reports the underlying / a different "asset" than our toToken.
+      // Use stable heuristics to still attribute value to the intended target.
+      if (assetSymbolLower && targetIdLower.includes(assetSymbolLower)) return true;
+      if (projectLower && protocolLower.includes(projectLower) && assetSymbolLower && targetIdLower.includes(assetSymbolLower)) {
+        return true;
+      }
+      return false;
+    });
     const totalValue = usdToAssetUnits(matched?.balanceUsd ?? "0");
     const distributed = distributeTargetValue(activePositions, totalValue).map((position) => ({
       ...position,

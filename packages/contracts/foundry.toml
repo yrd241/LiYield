@@ -8,5 +8,12 @@ optimizer_runs = 200
 via_ir = false
 fs_permissions = [{ access = "read-write", path = "./deployments" }]
 
+# Used by `forge script ... --broadcast --verify` on Base mainnet (chain 8453).
+# From repo root use e.g. `packages/contracts/script/DeployExecutor.s.sol:DeployExecutor --root packages/contracts`
+# (`--root` does not make `script/...` resolve inside `packages/contracts`; path is still cwd-relative.)
+# Create a key at https://basescan.org/myapikey — export BASESCAN_API_KEY before deploying.
+[etherscan]
+base = { key = "${BASESCAN_API_KEY}", url = "https://api.basescan.org/api" }
+
 [fmt]
 line_length = 100

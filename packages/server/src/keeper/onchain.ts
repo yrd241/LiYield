@@ -125,7 +125,7 @@ const vaultKeeperAbi = [
   {
     type: "function",
     name: "deployToTargetWithPositionAndExecute",
-    stateMutability: "nonpayable",
+    stateMutability: "payable",
     inputs: [
       { name: "targetId", type: "bytes32" },
       { name: "recipient", type: "address" },
@@ -441,6 +441,8 @@ export async function registerVaultPositionWithLifiOnchain(input: {
   destinationChainId: number;
   externalPositionId: string;
   lifiCalldata: Hex;
+  /** Native ETH forwarded vault → executor → LI.FI (from quote `transactionRequest.value`). */
+  value?: bigint;
 }): Promise<{ positionId: string; txHash: Hex }> {
   const chainId = vaultChainId();
   const vault = vaultAddress();
@@ -464,6 +466,7 @@ export async function registerVaultPositionWithLifiOnchain(input: {
       externalPositionIdHex(input.externalPositionId),
       input.lifiCalldata,
     ],
+    value: input.value,
     account: keeperAccount(),
     chain: chainForId(chainId),
   });

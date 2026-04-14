@@ -74,6 +74,8 @@ export type VaultPositionRegistrarInput = {
 export type VaultPositionWithRouteInput = VaultPositionRegistrarInput & {
   /** ABI-encoded LI.FI Diamond calldata from the quote's `transactionRequest.data` */
   lifiCalldata: string;
+  /** Decimal string native value from `transactionRequest.value` (vault → executor → LI.FI). */
+  lifiValueWei?: string;
 };
 
 export type VaultPositionRegistrarResult = {
@@ -226,6 +228,7 @@ export async function executeKeeperTasks(
           destinationChainId: task.chainId,
           externalPositionId: task.externalPositionId,
           lifiCalldata: lifiData,
+          lifiValueWei: task.quote.transactionRequest?.value,
         });
         task.positionId = vaultResult.positionId;
         task.vaultTxHash = vaultResult.txHash;

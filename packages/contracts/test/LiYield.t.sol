@@ -11,13 +11,21 @@ import {SettlementIndex} from "../src/SettlementIndex.sol";
 import {YieldSwapMarket} from "../src/YieldSwapMarket.sol";
 
 contract RevertingVaultHook {
-    function executeFromVault(address, uint256, bytes32, bytes calldata) external pure {
+    function executeFromVault(address, uint256, bytes32, bytes calldata) external payable {
         revert("lifi failed");
     }
 }
 
 contract MockLifiComposer {
-    fallback() external payable {}
+    uint256 public lastCallValue;
+
+    receive() external payable {
+        lastCallValue = msg.value;
+    }
+
+    fallback() external payable {
+        lastCallValue = msg.value;
+    }
 }
 
 contract MockERC20 is ERC20 {
@@ -1082,5 +1090,30 @@ contract LiYieldTest is Test {
         assertEq(positionId, vault.nextManagedPositionId() - 1);
         assertEq(vault.totalDeployedAssets(), deployedBefore + 12e18);
         assertEq(vault.deployedAssets(targetId), 12e18);
+    }
+
+    function test_vaultAtomicDeployForwardsNativeEthToComposer() public {
+        MockLifiComposer composer = new MockLifiComposer();
+        address keeperAddr = address(0x5151);
+
+        address[] memory tokens = new address[](1);
+        tokens[0] = address(underlying);
+
+        vm.startPrank(owner);
+        LiYieldExecutor exec = new LiYieldExecutor(owner, keeperAddr, address(vault), address(composer), tokens);
+        vault.setTreasuryRecipient(address(exec), true);
+        vault.grantRole(vault.KEEPER_ROLE(), keeperAddr);
+        vm.stopPrank();
+
+        bytes32 targetId = keccak256("target:eth-forward");
+        bytes32 externalPositionId = keccak256("ext:eth-forward");
+
+        vm.deal(keeperAddr, 1 ether);
+        vm.prank(keeperAddr);
+        vault.deployToTargetWithPositionAndExecute{value: 123456 wei}(
+            targetId, address(exec), 1e18, 1, externalPositionId, hex""
+        );
+
+        assertEq(composer.lastCallValue(), 123456 wei);
     }
 }

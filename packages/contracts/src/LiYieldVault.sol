@@ -11,7 +11,8 @@ import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 /// @notice Recipient hook used for atomic deploy: vault transfers assets then calls this in the same tx.
 interface ILiYieldExecutorVaultHook {
     function executeFromVault(address token, uint256 amount, bytes32 targetId, bytes calldata lifiCalldata)
-        external;
+        external
+        payable;
 }
 
 /// @title LiYieldVault
@@ -367,7 +368,7 @@ contract LiYieldVault is ERC4626, AccessControl, Pausable {
         bytes calldata lifiCalldata
     ) internal {
         IERC20(asset_).safeTransfer(recipient, amount);
-        ILiYieldExecutorVaultHook(recipient).executeFromVault(asset_, amount, targetId, lifiCalldata);
+        ILiYieldExecutorVaultHook(recipient).executeFromVault{value: msg.value}(asset_, amount, targetId, lifiCalldata);
     }
 
     function deployToTargetWithPosition(
@@ -410,6 +411,7 @@ contract LiYieldVault is ERC4626, AccessControl, Pausable {
         bytes calldata lifiCalldata
     )
         external
+        payable
         onlyRole(KEEPER_ROLE)
         whenNotPaused
         returns (uint256 positionId)

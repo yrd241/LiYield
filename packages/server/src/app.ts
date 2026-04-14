@@ -86,9 +86,9 @@ import { buildIndexSnapshot } from "./services/indexEngine.js";
 import { getPriceHistory, getRealtimePrice } from "./services/price.js";
 import { diffSnapshots } from "./services/rebalance.js";
 import { refreshEtfSnapshot } from "./services/refresh.js";
+import { hydrateSnapshotWithLiveNav } from "./services/nav.js";
 import { readLastSnapshot } from "./services/snapshotFile.js";
 import type { SqliteStoreOptions } from "./services/sqlite.js";
-import { fetchVaultNavOnchain, overlayVaultNavOnSnapshot } from "./services/vaultNav.js";
 import { ensureTermLifecycle, listManagedTermsWithStatus, resolveSettlementTerm } from "./terms/service.js";
 import { type TermStoreOptions } from "./terms/store.js";
 import { configureManagedTermOnchain } from "./terms/onchain.js";
@@ -378,8 +378,12 @@ export function createApp(deps: AppDeps = {}): Hono {
     if (!snap) {
       return c.json({ error: "No persisted rebalance snapshot found. Run a rebalance first." }, 404);
     }
-    const vaultNav = await fetchVaultNavOnchain();
-    return c.json(overlayVaultNavOnSnapshot(snap, vaultNav));
+    // Persisted strategy snapshots store weights/metadata. For headline NAV/price we want:
+    // latest oracle valuation (invested NAV, via LI.FI Earn portfolio) + vault idle assets.
+    // Do NOT overwrite with ERC-4626 totalAssets() here, because after deploying funds the vault may hold ~0 idle.
+    const hydrated = await hydrateSnapshotWithLiveNav(snap).catch(() => snap);
+    // Preserve existing navSource if present; otherwise default to "fallback" for UI + tests.
+    return c.json({ ...hydrated, navSource: hydrated.navSource ?? "fallback" });
   });
 
   app.get("/api/earn/targets", async (c) => {
