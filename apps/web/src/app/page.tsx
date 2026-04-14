@@ -12,6 +12,7 @@ import { PriceChart } from "../components/PriceChart";
 import { VaultPanel } from "../components/VaultPanel";
 import { WeightBar } from "../components/WeightBar";
 import { fetchIndex, type IndexWeightMode } from "../lib/api";
+import { apiUrl } from "../lib/env";
 import { formatPct, formatUsd } from "../lib/format";
 
 export default function Home() {
@@ -118,7 +119,7 @@ export default function Home() {
               </div>
               <a
                 className="rounded-full bg-white/10 px-4 py-2 text-sm text-white/80 ring-1 ring-white/10 hover:bg-white/15"
-                href={`http://localhost:8787/api/index?etfId=${etfId}&mode=strategy`}
+                href={apiUrl(`/api/index?etfId=${etfId}&mode=strategy`)}
                 target="_blank"
                 rel="noreferrer"
               >

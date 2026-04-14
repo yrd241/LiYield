@@ -17,7 +17,6 @@ import { encodeFunctionData, formatUnits, getAddress, maxUint256, parseUnits, ze
 import type { Address } from "viem";
 
 import { contracts, hasDemoDeployment, liYieldVaultAbi, VAULT_BASE_ADDRESS, hasBaseDeployment } from "../lib/contracts";
-import executorDeployment from "../lib/generated/executor.json";
 import {
   ASSET_DECIMALS,
   BASE_CHAIN_ID,
@@ -25,6 +24,7 @@ import {
   USDC_BASE,
   USDC_BY_CHAIN,
 } from "../lib/constants";
+import { env } from "../lib/env";
 import { useLocale } from "../lib/i18n/LocaleProvider";
 
 const ZERO = BigInt(0);
@@ -176,6 +176,14 @@ export function VaultPanel() {
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [vaultActionError, setVaultActionError] = useState<string | null>(null);
   const [bridgeConfirmOpen, setBridgeConfirmOpen] = useState(false);
+  const executorAddress = useMemo(() => {
+    if (!env.keeperExecutorAddress) return null;
+    try {
+      return getAddress(env.keeperExecutorAddress);
+    } catch {
+      return null;
+    }
+  }, []);
 
   // Write hooks
   const { writeContractAsync, isPending: writePending, error: writeError } = useWriteContract();
@@ -212,9 +220,8 @@ export function VaultPanel() {
   // This bypasses the LiFi portfolio indexer delay (which can be several hours).
   const txConfirmed = receipt.isSuccess && Boolean(txHash);
   useEffect(() => {
-    if (!txConfirmed || !hasBaseDeployment) return;
+    if (!txConfirmed || !hasBaseDeployment || !executorAddress) return;
     let cancelled = false;
-    const executorAddress = executorDeployment.executor as Address;
     fetch("/api/index")
       .then((r) => r.json())
       .then(async (snapshot: { vaults?: Array<{ chainId: number; toToken: string }> }) => {
@@ -244,7 +251,7 @@ export function VaultPanel() {
     return () => {
       cancelled = true;
     };
-  }, [txConfirmed, wagmiConfig]);
+  }, [executorAddress, txConfirmed, wagmiConfig]);
 
   const selectedChain = SUPPORTED_SOURCE_CHAINS.find((c) => c.id === connectedChainId);
   const isBase = isConnected && connectedChainId === BASE_CHAIN_ID;
@@ -840,7 +847,7 @@ export function VaultPanel() {
       </div>
 
       {/* Executor on-chain holdings — shown immediately after deposit tx confirms (no indexer delay) */}
-      {hasBaseDeployment && executorHoldings !== null && executorHoldings > 0n && (
+      {hasBaseDeployment && executorAddress && executorHoldings !== null && executorHoldings > 0n && (
         <div className="mt-3 rounded-2xl border border-emerald-400/20 bg-emerald-400/10 p-4">
           <div className="text-xs text-emerald-200/70">Executor Holdings (on-chain, live)</div>
           <div className="mt-2 text-xl font-semibold text-emerald-100">
@@ -848,7 +855,7 @@ export function VaultPanel() {
           </div>
           <div className="mt-1 text-xs text-emerald-200/50">
             Balance of executor{" "}
-            <code className="font-mono">{executorDeployment.executor}</code> across all yield targets
+            <code className="font-mono">{executorAddress}</code> across all yield targets
           </div>
         </div>
       )}

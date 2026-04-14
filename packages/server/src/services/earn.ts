@@ -88,22 +88,41 @@ function firstDefined<T>(...values: Array<T | undefined | null>): T | undefined 
 function normalizeVault(raw: unknown): EarnVaultData {
   const vault = asRecord(raw);
   const analytics = asRecord(firstDefined(vault.analytics, vault.metrics, vault.apy));
+  const analyticsApy = asRecord(analytics.apy);
+  const analyticsTvl = asRecord(analytics.tvl);
+  const analyticsApyValue = asNumber(analytics.apy);
+  const analyticsTvlValue = asNumber(analytics.tvl);
   const lpToken = asRecord(firstDefined(vault.lpToken, vault.shareToken, vault.token));
   const protocol = asRecord(vault.protocol);
   const network = asRecord(vault.network);
   const capabilities = asRecord(firstDefined(vault.capabilities, vault.transactionalCapabilities));
+  const vaultApy = asRecord(vault.apy);
+  const vaultTvl = asRecord(firstDefined(vault.tvl, vault.totalValueLocked));
+  const vaultApyValue = asNumber(vault.apy);
+  const vaultTvlValue = asNumber(firstDefined(vault.tvl, vault.totalValueLocked));
 
   const chainId = asNumber(firstDefined(vault.chainId, network.chainId)) ?? 0;
   const address = asString(firstDefined(vault.address, vault.vaultAddress, lpToken.address)) ?? "";
   const apyTotal = firstDefined(
-    analytics.apy,
+    analyticsApy.total,
+    analyticsApyValue,
     analytics.totalApy,
     analytics.apyTotal,
     analytics.netApy,
+    vaultApy.total,
+    vaultApyValue,
     vault.apy,
     vault.expectedApy
   );
-  const tvlUsd = firstDefined(analytics.tvlUsd, analytics.tvl, vault.tvlUsd, vault.totalValueLockedUsd);
+  const tvlUsd = firstDefined(
+    analyticsTvl.usd,
+    analyticsTvlValue,
+    analytics.tvlUsd,
+    vaultTvl.usd,
+    vaultTvlValue,
+    vault.tvlUsd,
+    vault.totalValueLockedUsd
+  );
 
   return {
     address,
@@ -120,8 +139,8 @@ function normalizeVault(raw: unknown): EarnVaultData {
     isTransactional: Boolean(firstDefined(vault.isTransactional, capabilities.deposit, capabilities.deposits, vault.depositSupported)),
     isRedeemable: Boolean(firstDefined(vault.isRedeemable, capabilities.withdraw, capabilities.withdrawals, vault.withdrawSupported)),
     analytics: {
-      apyBase: apyToPercent(firstDefined(analytics.baseApy, analytics.apyBase)),
-      apyReward: apyToPercent(firstDefined(analytics.rewardApy, analytics.apyReward)),
+      apyBase: apyToPercent(firstDefined(analyticsApy.base, analytics.baseApy, analytics.apyBase, vaultApy.base)),
+      apyReward: apyToPercent(firstDefined(analyticsApy.reward, analytics.rewardApy, analytics.apyReward, vaultApy.reward)),
       apyTotal: apyToPercent(apyTotal),
       apy1d: apyToPercent(firstDefined(analytics.apy1d, analytics.apy24h)),
       apy7d: apyToPercent(firstDefined(analytics.apy7d, analytics.apy7Day, analytics.sevenDayApy)),

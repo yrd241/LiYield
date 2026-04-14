@@ -1,8 +1,9 @@
-import { parseUnits } from "viem";
+import { erc20Abi, parseUnits } from "viem";
 
 import { defaultEtfId, serverConfig } from "../config.js";
 import { getEtfConfig, getStrategyConfig, getTargetById, resolveCandidateTargets } from "../services/etfRegistry.js";
-import { fetchEarnPortfolioPositions } from "../services/earn.js";
+import { fetchEarnPortfolioPositions, fetchEarnVault } from "../services/earn.js";
+import { fetchLifiToken } from "../services/lifi.js";
 import {
   appendSettlementReport,
   appendTermValuationSnapshot,
@@ -31,6 +32,8 @@ import { oraclePortfolioOwner } from "./onchain.js";
 import {
   readVaultAssetDecimals,
   readManagedPositionsByTarget,
+  readTokenBalanceOnchain,
+  publicClient,
   type VaultManagedPosition,
   type YieldSwapPositionSnapshot,
 } from "../keeper/onchain.js";
@@ -41,6 +44,11 @@ export type OracleValuationDeps = {
   now?: () => Date;
   portfolioFetcher?: typeof fetchEarnPortfolioPositions;
   managedPositionsReader?: typeof readManagedPositionsByTarget;
+  earnVaultFetcher?: typeof fetchEarnVault;
+  tokenFetcher?: typeof fetchLifiToken;
+  tokenDecimalsReader?: (chainId: number, tokenAddress: string) => Promise<number | null>;
+  tokenBalanceReader?: (chainId: number, tokenAddress: string, holderAddress: string) => Promise<bigint | null>;
+  assetDecimalsReader?: () => Promise<number>;
   portfolioOwner?: () => string;
   publisher?: VaultOraclePublisher;
   reportStore?: OracleReportStoreOptions;
@@ -153,14 +161,63 @@ export type OracleValuationCycleResult = {
   termSnapshot?: Awaited<ReturnType<typeof captureTermTrackedValuation>> | null;
 };
 
-/**
- * Convert a USD string (Earn portfolio `balanceUsd`) into the vault asset units.
- *
- * Our vault accounting (`reportedValue`, `totalDeployedAssets`) is denominated in the underlying asset units
- * (USDC on Base = 6 decimals). Using 18 decimals here inflates on-chain accounting by 1e12.
- */
-function usdToAssetUnits(value: string, assetDecimals: number): bigint {
-  return parseUnits(value, assetDecimals);
+function asPositivePriceString(value: number | string | null | undefined): string | null {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.length === 0) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed > 0 ? trimmed : null;
+  }
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return String(value);
+  }
+  return null;
+}
+
+function quantityTimesPriceToAssetUnits(
+  quantityAtomic: bigint,
+  quantityDecimals: number,
+  priceUsd: string,
+  assetDecimals: number
+): bigint {
+  if (quantityAtomic <= 0n) return 0n;
+  const priceDecimals = 18;
+  const priceAtomic = parseUnits(priceUsd, priceDecimals);
+  return (quantityAtomic * priceAtomic * 10n ** BigInt(assetDecimals))
+    / (10n ** BigInt(quantityDecimals) * 10n ** BigInt(priceDecimals));
+}
+
+function fallbackPositionValue(positions: readonly VaultManagedPosition[]): bigint {
+  return positions.reduce((sum, position) => sum + allocationBasis(position), 0n);
+}
+
+async function readTokenDecimalsOnchain(chainId: number, tokenAddress: string): Promise<number | null> {
+  try {
+    const decimals = await publicClient(chainId).readContract({
+      address: tokenAddress as `0x${string}`,
+      abi: erc20Abi,
+      functionName: "decimals",
+    });
+    return Number(decimals);
+  } catch {
+    return null;
+  }
+}
+
+async function readTargetTokenBalance(
+  chainId: number,
+  tokenAddress: string,
+  positions: readonly VaultManagedPosition[],
+  tokenBalanceReader: (chainId: number, tokenAddress: string, holderAddress: string) => Promise<bigint | null>
+): Promise<bigint | null> {
+  const executors = Array.from(new Set(positions.map((position) => position.executor.toLowerCase())));
+  let total = 0n;
+  for (const executor of executors) {
+    const balance = await tokenBalanceReader(chainId, tokenAddress, executor);
+    if (balance === null) return null;
+    total += balance;
+  }
+  return total;
 }
 
 function allocationBasis(position: VaultManagedPosition): bigint {
@@ -226,10 +283,13 @@ export async function buildLifiPortfolioValuationReport(
     return [...deduped.values()];
   })();
   const owner = deps.portfolioOwner?.() ?? oraclePortfolioOwner();
-  const portfolioFetcher = deps.portfolioFetcher ?? fetchEarnPortfolioPositions;
   const managedPositionsReader = deps.managedPositionsReader ?? readManagedPositionsByTarget;
-  const portfolio = await portfolioFetcher(owner, serverConfig.lifiCacheTtlMs);
-  const assetDecimals = await readVaultAssetDecimals();
+  const earnVaultFetcher = deps.earnVaultFetcher ?? fetchEarnVault;
+  const tokenFetcher = deps.tokenFetcher ?? fetchLifiToken;
+  const tokenDecimalsReader = deps.tokenDecimalsReader ?? readTokenDecimalsOnchain;
+  const tokenBalanceReader = deps.tokenBalanceReader ?? readTokenBalanceOnchain;
+  const assetDecimalsReader = deps.assetDecimalsReader ?? readVaultAssetDecimals;
+  const assetDecimals = await assetDecimalsReader();
   const now = deps.now?.() ?? new Date();
 
   const positionReports: PositionValueReport[] = [];
@@ -237,28 +297,18 @@ export async function buildLifiPortfolioValuationReport(
   for (const target of targets) {
     const activePositions = await managedPositionsReader(target.id);
     if (activePositions.length === 0) continue;
-
-    const targetIdLower = target.id.toLowerCase();
-    const projectLower = String(target.protocol ?? "").toLowerCase();
-    const toTokenLower = target.toToken.toLowerCase();
-    const matched = portfolio.find((position) => {
-      if (position.chainId !== target.chainId) return false;
-      const assetAddressLower = position.assetAddress.toLowerCase();
-      const assetSymbolLower = (position.assetSymbol ?? "").toLowerCase();
-      const protocolLower = (position.protocolName ?? "").toLowerCase();
-
-      // Preferred: exact asset address match (toToken from target catalog).
-      if (assetAddressLower === toTokenLower) return true;
-
-      // Fallbacks: Earn portfolio sometimes reports the underlying / a different "asset" than our toToken.
-      // Use stable heuristics to still attribute value to the intended target.
-      if (assetSymbolLower && targetIdLower.includes(assetSymbolLower)) return true;
-      if (projectLower && protocolLower.includes(projectLower) && assetSymbolLower && targetIdLower.includes(assetSymbolLower)) {
-        return true;
-      }
-      return false;
-    });
-    const totalValue = usdToAssetUnits(matched?.balanceUsd ?? "0", assetDecimals);
+    const [tokenDecimals, onchainQuantityAtomic, earnVault, token] = await Promise.all([
+      tokenDecimalsReader(target.chainId, target.toToken),
+      readTargetTokenBalance(target.chainId, target.toToken, activePositions, tokenBalanceReader),
+      earnVaultFetcher(target.chainId, target.toToken, serverConfig.lifiCacheTtlMs),
+      tokenFetcher(target.chainId, target.toToken, serverConfig.lifiCacheTtlMs),
+    ]);
+    const livePriceUsd = asPositivePriceString(earnVault?.lpTokenPriceUsd)
+      ?? asPositivePriceString(token?.priceUSD);
+    const totalValue =
+      onchainQuantityAtomic !== null && tokenDecimals !== null && livePriceUsd
+        ? quantityTimesPriceToAssetUnits(onchainQuantityAtomic, tokenDecimals, livePriceUsd, assetDecimals)
+        : fallbackPositionValue(activePositions);
     const distributed = distributeTargetValue(activePositions, totalValue).map((position) => ({
       ...position,
       targetId: target.id,

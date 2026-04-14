@@ -1,4 +1,4 @@
-import { env } from "./env";
+import { apiUrl } from "./env";
 
 export type IndexWeightMode = "strategy" | "equal";
 
@@ -172,18 +172,20 @@ export type TermApyCurveSnapshot = {
 export type TermCurveWindow = "1h" | "6h" | "24h" | "7d";
 
 export async function fetchIndex(mode: IndexWeightMode, etfId = "liyield-core"): Promise<IndexSnapshot> {
-  const url = new URL("/api/index", env.apiBase);
+  const url = new URL(apiUrl("/api/index"), "http://local");
   url.searchParams.set("mode", mode);
   url.searchParams.set("etfId", etfId);
-  const res = await fetch(url.toString(), { cache: "no-store" });
+  const requestUrl = url.origin === "http://local" ? `${url.pathname}${url.search}` : url.toString();
+  const res = await fetch(requestUrl, { cache: "no-store" });
   if (!res.ok) throw new Error(`API ${res.status}`);
   return (await res.json()) as IndexSnapshot;
 }
 
 export async function fetchPriceHistory(etfId = "liyield-core", limit = 48): Promise<EtfPricePoint[]> {
-  const url = new URL(`/api/etfs/${etfId}/price/history`, env.apiBase);
+  const url = new URL(apiUrl(`/api/etfs/${etfId}/price/history`), "http://local");
   url.searchParams.set("limit", String(limit));
-  const res = await fetch(url.toString(), { cache: "no-store" });
+  const requestUrl = url.origin === "http://local" ? `${url.pathname}${url.search}` : url.toString();
+  const res = await fetch(requestUrl, { cache: "no-store" });
   if (!res.ok) throw new Error(`API ${res.status}`);
   const json = (await res.json()) as { etfId: string; history: EtfPricePoint[] };
   return json.history;
@@ -193,8 +195,7 @@ export async function fetchTradingTerms(): Promise<{
   activeTerm: TradingTerm | null;
   upcomingTerm: TradingTerm | null;
 }> {
-  const url = new URL("/api/terms/trading", env.apiBase);
-  const res = await fetch(url.toString(), { cache: "no-store" });
+  const res = await fetch(apiUrl("/api/terms/trading"), { cache: "no-store" });
   if (!res.ok) throw new Error(`API ${res.status}`);
   return (await res.json()) as {
     activeTerm: TradingTerm | null;
@@ -203,9 +204,10 @@ export async function fetchTradingTerms(): Promise<{
 }
 
 export async function fetchTermStatus(termId: string): Promise<TermStatusSnapshot> {
-  const url = new URL("/api/oracle/term-status", env.apiBase);
+  const url = new URL(apiUrl("/api/oracle/term-status"), "http://local");
   url.searchParams.set("termId", termId);
-  const res = await fetch(url.toString(), { cache: "no-store" });
+  const requestUrl = url.origin === "http://local" ? `${url.pathname}${url.search}` : url.toString();
+  const res = await fetch(requestUrl, { cache: "no-store" });
   if (!res.ok) throw new Error(`API ${res.status}`);
   return (await res.json()) as TermStatusSnapshot;
 }
@@ -214,13 +216,14 @@ export async function fetchTermApyCurve(
   termId: string,
   options: { limit?: number; window?: TermCurveWindow } = {}
 ): Promise<TermApyCurveSnapshot> {
-  const url = new URL("/api/oracle/term-apy-curve", env.apiBase);
+  const url = new URL(apiUrl("/api/oracle/term-apy-curve"), "http://local");
   url.searchParams.set("termId", termId);
   url.searchParams.set("limit", String(options.limit ?? 72));
   if (options.window) {
     url.searchParams.set("window", options.window);
   }
-  const res = await fetch(url.toString(), { cache: "no-store" });
+  const requestUrl = url.origin === "http://local" ? `${url.pathname}${url.search}` : url.toString();
+  const res = await fetch(requestUrl, { cache: "no-store" });
   if (!res.ok) throw new Error(`API ${res.status}`);
   return (await res.json()) as TermApyCurveSnapshot;
 }
@@ -230,8 +233,7 @@ export async function triggerMarketOracleCycle(input: {
   termId?: string;
   publish?: boolean;
 } = {}): Promise<MarketOracleCycleResult> {
-  const url = new URL("/api/oracle/market-state", env.apiBase);
-  const res = await fetch(url.toString(), {
+  const res = await fetch(apiUrl("/api/oracle/market-state"), {
     method: "POST",
     cache: "no-store",
     headers: {

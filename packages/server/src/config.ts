@@ -87,17 +87,19 @@ export const defaultStrategies: readonly EtfStrategyConfig[] = [
   {
     id: "weekly-top3-apy7d",
     name: "Weekly Top 3 APY",
-    description: "Rebalance weekly into the three pools with the highest trailing 7-day yield, equally weighted.",
+    description: "Rebalance weekly into the three Base pools with the highest trailing 7-day yield, equally weighted.",
     rebalanceCadence: "weekly",
     lookbackDays: 7,
     selectionMetric: "apy_7d",
     selectionTopN: 3,
     weighting: "equal",
-    candidateTargetIds: defaultEarnTargets.map((target) => target.id),
+    candidateTargetIds: defaultEarnTargets
+      .filter((target) => target.chainId === 8453)
+      .map((target) => target.id),
     dynamicUniverse: {
       source: "lifi-earn",
       queries: [
-        { sortBy: "apy", limit: 10 },
+        { chainId: 8453, sortBy: "apy", limit: 10 },
       ],
       transactionalOnly: true,
       redeemableOnly: true,

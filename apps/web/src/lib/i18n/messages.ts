@@ -35,7 +35,7 @@ export const messages: Record<Locale, MessageDict> = {
       "Strategy: {name}. Rebalances {cadence} using the top {topN} pools by trailing {lookback}-day yield.",
     home_apiErrorTitle: "API unreachable",
     home_apiErrorBody:
-      "Ensure the server is running at localhost:8787. You can change it via NEXT_PUBLIC_API_BASE.",
+      "Ensure /api is reverse-proxied to the server, or set NEXT_PUBLIC_API_BASE to an explicit API origin.",
     home_navTitle_onchain: "Total Index NAV (on-chain vault)",
     home_navTitle_fallback: "Total Index NAV (configured model)",
     home_updated: "Updated:",
@@ -134,7 +134,7 @@ export const messages: Record<Locale, MessageDict> = {
       "策略：{name}。按 {cadence} 再平衡，选取过去 {lookback} 日收益排名前 {topN} 的资金池。",
     home_apiErrorTitle: "无法连接 API",
     home_apiErrorBody:
-      "请确认服务已在 localhost:8787 运行，或通过 NEXT_PUBLIC_API_BASE 修改地址。",
+      "请确认 /api 已反代到后端服务，或通过 NEXT_PUBLIC_API_BASE 指定单独的 API 地址。",
     home_navTitle_onchain: "指数总净值（链上金库）",
     home_navTitle_fallback: "指数总净值（配置估值）",
     home_updated: "更新：",

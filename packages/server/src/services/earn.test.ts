@@ -77,6 +77,52 @@ test("fetchEarnVaults sends filtering query params and normalizes list responses
   assert.equal(vaults[0].analytics.apyTotal, 7.5);
 });
 
+test("fetchEarnVaults normalizes nested analytics objects from the live LI.FI Earn shape", async () => {
+  const vaults = await fetchEarnVaults(
+    { chainId: 8453, sortBy: "apy", limit: 1 },
+    60_000,
+    {
+      now: () => 3,
+      fetcher: async () =>
+        jsonResponse({
+          data: [
+            {
+              address: "0xVault",
+              chainId: 8453,
+              network: "Base",
+              protocol: { name: "pendle" },
+              analytics: {
+                apy: {
+                  base: 0.2712156,
+                  total: 0.2712156,
+                  reward: null,
+                },
+                tvl: {
+                  usd: "176371",
+                },
+                apy7d: 25.213459999999998,
+                updatedAt: "2026-04-14T12:02:33.332Z",
+              },
+              isTransactional: true,
+              isRedeemable: true,
+              underlyingTokens: [{ symbol: "sKAITO" }],
+            },
+          ],
+        }),
+    }
+  );
+
+  assert.equal(vaults.length, 1);
+  assert.equal(vaults[0].chainId, 8453);
+  assert.equal(vaults[0].protocolName, "pendle");
+  assert.equal(vaults[0].analytics.apyBase, 27.12156);
+  assert.equal(vaults[0].analytics.apyTotal, 27.12156);
+  assert.equal(vaults[0].analytics.apy7d, 25.213459999999998);
+  assert.equal(vaults[0].analytics.tvlUsd, 176371);
+  assert.equal(vaults[0].isTransactional, true);
+  assert.equal(vaults[0].isRedeemable, true);
+});
+
 test("fetchEarnPortfolioPositions normalizes portfolio positions", async () => {
   const positions = await fetchEarnPortfolioPositions("0xUser", 60_000, {
     fetcher: async () =>
