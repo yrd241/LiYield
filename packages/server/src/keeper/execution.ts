@@ -71,6 +71,11 @@ export type VaultPositionRegistrarInput = {
   externalPositionId: string;
 };
 
+export type VaultPositionWithRouteInput = VaultPositionRegistrarInput & {
+  /** ABI-encoded LI.FI Diamond calldata from the quote's `transactionRequest.data` */
+  lifiCalldata: string;
+};
+
 export type VaultPositionRegistrarResult = {
   positionId: string;
   txHash?: string;
@@ -94,10 +99,22 @@ export type RouteExecutorResult = {
   statusRequest?: KeeperRouteStatusRequest;
 };
 
+export function deriveRouteStatusRequest(input: RouteExecutorInput, txHash: string): KeeperRouteStatusRequest {
+  const firstStep = input.quote.includedSteps?.[0];
+  return {
+    txHash,
+    fromChain: firstStep?.action?.fromChainId ?? input.chainId,
+    toChain: firstStep?.action?.toChainId,
+    bridge: firstStep?.toolDetails?.key ?? firstStep?.tool ?? firstStep?.estimate?.tool,
+  };
+}
+
 export type KeeperExecutionDeps = {
   now?: () => Date;
   idGenerator?: (input: { plan: AllocationPlan; item: AllocationPlanItem; index: number }) => string;
   registerVaultPosition?: (input: VaultPositionRegistrarInput) => Promise<VaultPositionRegistrarResult>;
+  /** When set (with `LIYIELD_KEEPER_EXECUTOR_ADDRESS`), enter uses one vault tx: deploy + LI.FI. */
+  registerVaultPositionWithRoute?: (input: VaultPositionWithRouteInput) => Promise<VaultPositionRegistrarResult>;
   executeRoute?: (input: RouteExecutorInput) => Promise<RouteExecutorResult>;
 };
 
@@ -189,8 +206,54 @@ export async function executeKeeperTasks(
       if (!task.quote) {
         throw new Error("missing LI.FI quote");
       }
-      if (!deps.executeRoute || (task.kind === "enter" && !task.positionId && !deps.registerVaultPosition)) {
+      const needEnterRegister = task.kind === "enter" && !task.positionId;
+      const canEnterRegister = Boolean(deps.registerVaultPosition || deps.registerVaultPositionWithRoute);
+      if (!deps.executeRoute || (needEnterRegister && !canEnterRegister)) {
         throw new Error("keeper execution adapter not configured");
+      }
+
+      const lifiData = task.quote.transactionRequest?.data;
+      const useAtomicEnter =
+        task.kind === "enter" &&
+        !task.positionId &&
+        Boolean(deps.registerVaultPositionWithRoute && lifiData && lifiData !== "0x");
+
+      if (useAtomicEnter) {
+        const vaultResult = await deps.registerVaultPositionWithRoute!({
+          targetId: task.targetId,
+          recipientAddress: task.recipientAddress,
+          amount: task.amount,
+          destinationChainId: task.chainId,
+          externalPositionId: task.externalPositionId,
+          lifiCalldata: lifiData,
+        });
+        task.positionId = vaultResult.positionId;
+        task.vaultTxHash = vaultResult.txHash;
+        const txHash = vaultResult.txHash ?? "";
+        task.routeExecutionId = task.quote.routeId ?? txHash;
+        task.routeTxHash = vaultResult.txHash;
+        if (txHash) {
+          const routeInput: RouteExecutorInput = {
+            kind: task.kind,
+            targetId: task.targetId,
+            chainId: task.chainId,
+            amount: task.amount,
+            recipientAddress: task.recipientAddress,
+            externalPositionId: task.externalPositionId,
+            sourceToken: task.sourceToken,
+            destinationToken: task.destinationToken,
+            quote: task.quote,
+          };
+          task.routeStatusRequest = deriveRouteStatusRequest(routeInput, txHash);
+        }
+        if (task.routeStatusRequest) {
+          task.reconciliation = {
+            ...task.reconciliation,
+            status: task.kind === "exit" ? "pending" : "none",
+          };
+        }
+        task.status = "succeeded";
+        continue;
       }
 
       if (task.kind === "enter" && !task.positionId && deps.registerVaultPosition) {
@@ -205,7 +268,7 @@ export async function executeKeeperTasks(
         task.vaultTxHash = vaultResult.txHash;
       }
 
-      const routeResult = await deps.executeRoute({
+      const routeResult = await deps.executeRoute!({
         kind: task.kind,
         targetId: task.targetId,
         chainId: task.chainId,

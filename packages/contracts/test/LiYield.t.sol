@@ -5,9 +5,20 @@ import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
+import {LiYieldExecutor} from "../src/LiYieldExecutor.sol";
 import {LiYieldVault} from "../src/LiYieldVault.sol";
 import {SettlementIndex} from "../src/SettlementIndex.sol";
 import {YieldSwapMarket} from "../src/YieldSwapMarket.sol";
+
+contract RevertingVaultHook {
+    function executeFromVault(address, uint256, bytes32, bytes calldata) external pure {
+        revert("lifi failed");
+    }
+}
+
+contract MockLifiComposer {
+    fallback() external payable {}
+}
 
 contract MockERC20 is ERC20 {
     constructor(string memory n, string memory s) ERC20(n, s) {}
@@ -1026,5 +1037,50 @@ contract LiYieldTest is Test {
         vm.expectRevert(YieldSwapMarket.PositionNotLiquidatable.selector);
         vm.prank(bob);
         market.liquidatePosition(positionId, 5e18);
+    }
+
+    function test_vaultAtomicDeployRevertsWhenLifiHookFailsAndRollsBackAccounting() public {
+        RevertingVaultHook bad = new RevertingVaultHook();
+        bytes32 targetId = keccak256("target:atomic-fail");
+        bytes32 externalPositionId = keccak256("ext:atomic-fail");
+
+        vm.startPrank(owner);
+        vault.setTreasuryRecipient(address(bad), true);
+        uint256 deployedBefore = vault.totalDeployedAssets();
+        uint256 idleBefore = vault.availableIdleAssets();
+        vm.expectRevert();
+        vault.deployToTargetWithPositionAndExecute(
+            targetId, address(bad), 5e18, 1, externalPositionId, hex"dead"
+        );
+        vm.stopPrank();
+
+        assertEq(vault.totalDeployedAssets(), deployedBefore);
+        assertEq(vault.availableIdleAssets(), idleBefore);
+    }
+
+    function test_vaultAtomicDeployWithExecutorCommitsAccountingInOneTx() public {
+        MockLifiComposer composer = new MockLifiComposer();
+        address keeperAddr = address(0x5151);
+
+        address[] memory tokens = new address[](1);
+        tokens[0] = address(underlying);
+
+        vm.startPrank(owner);
+        LiYieldExecutor exec = new LiYieldExecutor(owner, keeperAddr, address(vault), address(composer), tokens);
+        vault.setTreasuryRecipient(address(exec), true);
+        vault.grantRole(vault.KEEPER_ROLE(), keeperAddr);
+        vm.stopPrank();
+
+        bytes32 targetId = keccak256("target:atomic-ok");
+        bytes32 externalPositionId = keccak256("ext:atomic-ok");
+        uint256 deployedBefore = vault.totalDeployedAssets();
+
+        vm.prank(keeperAddr);
+        uint256 positionId =
+            vault.deployToTargetWithPositionAndExecute(targetId, address(exec), 12e18, 1, externalPositionId, hex"");
+
+        assertEq(positionId, vault.nextManagedPositionId() - 1);
+        assertEq(vault.totalDeployedAssets(), deployedBefore + 12e18);
+        assertEq(vault.deployedAssets(targetId), 12e18);
     }
 }

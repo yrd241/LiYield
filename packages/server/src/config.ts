@@ -1,6 +1,12 @@
+import { config as loadEnv } from "dotenv";
+import { dirname, join } from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 
 import type { EarnTargetConfig, EtfConfig, EtfStrategyConfig } from "./types.js";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+loadEnv({ path: join(__dirname, "../.env") });
 
 const isNodeTestRuntime = process.execArgv.includes("--test");
 
@@ -160,6 +166,11 @@ export const serverConfig = {
   keeperPrivateKey: process.env.LIYIELD_KEEPER_PRIVATE_KEY ?? process.env.PRIVATE_KEY ?? "",
   /** Optional override for the keeper executor/recipient address. */
   keeperExecutorAddress: process.env.LIYIELD_KEEPER_EXECUTOR_ADDRESS ?? "",
+  /**
+   * When true, keeper skips on-chain `setTreasuryRecipient` auto-approval before deploy.
+   * Use only if you have pre-approved recipients on the vault (e.g. LiYieldExecutor).
+   */
+  skipVaultTreasuryRecipientApproval: process.env.LIYIELD_SKIP_VAULT_TREASURY_RECIPIENT_APPROVAL === "true",
   /** Enable automatic keeper rebalancing. */
   keeperSchedulerEnabled: process.env.LIYIELD_KEEPER_SCHEDULER_ENABLED !== "false",
   /** How often the keeper cycle should run. Default: 1 hour. */

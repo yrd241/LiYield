@@ -33,6 +33,8 @@ const defaultWebDeploymentPath = "apps/web/src/lib/generated/contracts.local.jso
 const defaultWebBaseDeploymentPath = "apps/web/src/lib/generated/contracts.base.json";
 const defaultVaultOnlyDeploymentPath = "packages/contracts/deployments/contracts.vault-only.json";
 const defaultWebVaultOnlyDeploymentPath = "apps/web/src/lib/generated/contracts.vault-only.json";
+const defaultExecutorDeploymentPath = "packages/contracts/deployments/executor.json";
+const defaultWebExecutorDeploymentPath = "apps/web/src/lib/generated/executor.json";
 
 const accessControlAbi = [
   {
@@ -592,8 +594,10 @@ Commands:
   deploy [--rpc-url URL] [--private-key KEY] [--output FILE] [--sync-web]
   deploy-base [--rpc-url URL] [--private-key KEY] [--output FILE] [--sync-web]
               (Base USDC vault; writes deployments/contracts.base.json by default)
-  deploy-vault [--rpc-url URL] [--private-key KEY] [--output FILE] [--sync-web]
+  deploy-vault [--rpc-url URL] [--private-key KEY] [--output FILE] [--sync-web] [--verify] [--etherscan-api-key KEY]
                (vault + liYIELD only; set LIYIELD_VAULT_ASSET for underlying token)
+  deploy-executor [--rpc-url URL] [--private-key KEY] [--output FILE] [--sync-web] [--verify] [--etherscan-api-key KEY]
+                  (deploy LiYieldExecutor; requires LIYIELD_VAULT + LIYIELD_LIFI_ROUTER; optional LIYIELD_EXECUTOR_TOKENS)
   sync-deployment [--from FILE] [--to FILE]
   status [--deployment-file FILE] [--term-id TERM]
   init [--deployment-file FILE] [--treasury-recipient ADDR] [--management-fee-bps N] [--fee-recipient ADDR]
@@ -667,6 +671,7 @@ function runDeployBase(args: ParsedArgs) {
   const output = flagValue(args, "output")
     ? resolvePath(flagValue(args, "output")!)
     : resolvePath(defaultBaseDeploymentPath);
+  const etherscanKey = flagValue(args, "etherscan-api-key") ?? process.env.ETHERSCAN_API_KEY;
   const env = {
     ...process.env,
     PRIVATE_KEY: resolvePrivateKey(args),
@@ -678,6 +683,7 @@ function runDeployBase(args: ParsedArgs) {
     "--rpc-url",
     rpcUrl(args),
     "--broadcast",
+    ...(flagBoolean(args, "verify") && etherscanKey ? ["--verify", "--etherscan-api-key", etherscanKey] : []),
   ];
 
   execFileSync("forge", forgeArgs, {
@@ -701,6 +707,7 @@ function runDeployVault(args: ParsedArgs) {
   const output = flagValue(args, "output")
     ? resolvePath(flagValue(args, "output")!)
     : resolvePath(defaultVaultOnlyDeploymentPath);
+  const etherscanKey = flagValue(args, "etherscan-api-key") ?? process.env.ETHERSCAN_API_KEY;
   const env = {
     ...process.env,
     PRIVATE_KEY: resolvePrivateKey(args),
@@ -712,6 +719,7 @@ function runDeployVault(args: ParsedArgs) {
     "--rpc-url",
     rpcUrl(args),
     "--broadcast",
+    ...(flagBoolean(args, "verify") && etherscanKey ? ["--verify", "--etherscan-api-key", etherscanKey] : []),
   ];
 
   execFileSync("forge", forgeArgs, {
@@ -726,6 +734,42 @@ function runDeployVault(args: ParsedArgs) {
     syncDeploymentManifest(
       output,
       flagValue(args, "web-output") ?? defaultWebVaultOnlyDeploymentPath,
+    );
+  }
+}
+
+function runDeployExecutor(args: ParsedArgs) {
+  const contractsDir = join(repoRoot, "packages/contracts");
+  const output = flagValue(args, "output")
+    ? resolvePath(flagValue(args, "output")!)
+    : resolvePath(defaultExecutorDeploymentPath);
+  const etherscanKey = flagValue(args, "etherscan-api-key") ?? process.env.ETHERSCAN_API_KEY;
+  const env = {
+    ...process.env,
+    PRIVATE_KEY: resolvePrivateKey(args),
+    LIYIELD_DEPLOYMENT_OUTPUT_FILE: output,
+  };
+  const forgeArgs = [
+    "script",
+    "script/DeployExecutor.s.sol:DeployExecutor",
+    "--rpc-url",
+    rpcUrl(args),
+    "--broadcast",
+    ...(flagBoolean(args, "verify") && etherscanKey ? ["--verify", "--etherscan-api-key", etherscanKey] : []),
+  ];
+
+  execFileSync("forge", forgeArgs, {
+    cwd: contractsDir,
+    env,
+    stdio: "inherit",
+  });
+
+  console.log(`Deployment manifest written to ${output}`);
+
+  if (flagBoolean(args, "sync-web")) {
+    syncDeploymentManifest(
+      output,
+      flagValue(args, "web-output") ?? defaultWebExecutorDeploymentPath,
     );
   }
 }
@@ -1054,6 +1098,9 @@ async function main() {
       return;
     case "deploy-vault":
       runDeployVault(args);
+      return;
+    case "deploy-executor":
+      runDeployExecutor(args);
       return;
     case "sync-deployment":
       syncDeploymentManifest(flagValue(args, "from"), flagValue(args, "to"));

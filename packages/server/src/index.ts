@@ -20,6 +20,7 @@ import {
   startOracleScheduler,
 } from "./oracle/service.js";
 import { readYieldSwapOpenPositionsForTerm, settleYieldSwapPositionOnchain } from "./keeper/onchain.js";
+import { runRedeemFulfillmentCycle } from "./keeper/redeemQueue.js";
 import { startEarnSnapshotScheduler } from "./services/earnSnapshot.js";
 import { listEtfs } from "./services/etfRegistry.js";
 import { startAutoRefreshScheduler } from "./services/refresh.js";
@@ -50,6 +51,11 @@ logKeeperDeploymentBootstrap();
 startAutoRefreshScheduler();
 startEarnSnapshotScheduler();
 startTermScheduler(async () => {
+  const marketAddr = loadKeeperDeployment().yieldSwapMarket;
+  if (!marketAddr || marketAddr === "0x0000000000000000000000000000000000000000") {
+    console.info("[TermScheduler] yieldSwapMarket not deployed, skipping term lifecycle.");
+    return;
+  }
   const result = await ensureTermLifecycle({
     autoConfigureOnchain: serverConfig.termAutoConfigureOnchainEnabled,
     onchainConfigurer: serverConfig.termAutoConfigureOnchainEnabled ? configureManagedTermOnchain : undefined,
@@ -63,6 +69,11 @@ startTermScheduler(async () => {
 startKeeperScheduler(async () => {
   await reconcileStoredKeeperRuns();
   if (serverConfig.keeperPrivateKey) {
+    try {
+      await runRedeemFulfillmentCycle();
+    } catch (err) {
+      console.warn(`[RedeemQueue] Fulfillment cycle skipped: ${err instanceof Error ? err.message : String(err)}`);
+    }
     for (const etf of listEtfs()) {
       const result = await runKeeperCycle(etf.id, {}, { dryRun: false });
       await persistKeeperRun(result.exitRun);

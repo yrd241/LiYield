@@ -22,6 +22,18 @@ import {
   type KeeperRunStoreOptions,
 } from "./keeper/runStore.js";
 import { adminAuth } from "./middleware/adminAuth.js";
+
+/**
+ * Parse ?dryRun= for HTTP query strings. Zod's z.coerce.boolean() treats any non-empty string
+ * (including "false") as true — unsafe for dry-run toggles.
+ */
+function parseDryRunQuery(raw: string | undefined, defaultValue: boolean): boolean {
+  if (raw === undefined || raw === "") return defaultValue;
+  const v = raw.trim().toLowerCase();
+  if (["false", "0", "no", "off"].includes(v)) return false;
+  if (["true", "1", "yes", "on"].includes(v)) return true;
+  return defaultValue;
+}
 import {
   appendSettlementReport,
   appendValuationReport,
@@ -507,7 +519,7 @@ export function createApp(deps: AppDeps = {}): Hono {
   });
 
   app.post("/api/keeper/execute-rebalance", adminAuth, async (c) => {
-    const dryRun = z.coerce.boolean().optional().parse(c.req.query("dryRun") ?? undefined) ?? true;
+    const dryRun = parseDryRunQuery(c.req.query("dryRun"), true);
     const etfId = etfIdSchema.parse(c.req.query("etfId") ?? defaultEtfId);
     const result = await withKeeperLock(etfId, async () =>
       keeperCycleRunner(

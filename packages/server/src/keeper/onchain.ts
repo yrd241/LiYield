@@ -15,7 +15,7 @@ import {
   type Hex,
   type Transport,
 } from "viem";
-import { nonceManager, privateKeyToAccount } from "viem/accounts";
+import { privateKeyToAccount } from "viem/accounts";
 
 import { rpcUrlForChain, serverConfig } from "../config.js";
 import { defineLocalChain } from "./chain.js";
@@ -124,6 +124,20 @@ const vaultKeeperAbi = [
   },
   {
     type: "function",
+    name: "deployToTargetWithPositionAndExecute",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "targetId", type: "bytes32" },
+      { name: "recipient", type: "address" },
+      { name: "amount", type: "uint256" },
+      { name: "destinationChainId", type: "uint256" },
+      { name: "externalPositionId", type: "bytes32" },
+      { name: "lifiCalldata", type: "bytes" },
+    ],
+    outputs: [{ name: "positionId", type: "uint256" }],
+  },
+  {
+    type: "function",
     name: "getTargetManagedPositionIds",
     stateMutability: "view",
     inputs: [{ name: "targetId", type: "bytes32" }],
@@ -209,7 +223,7 @@ export function transportFromRpcUrl(url: string): Transport {
   return http(u);
 }
 
-function chainForId(chainId: number) {
+export function chainForId(chainId: number) {
   return defineLocalChain(chainId, rpcUrlForChain(chainId));
 }
 
@@ -250,7 +264,9 @@ export function keeperAccount() {
   const pk = serverConfig.keeperPrivateKey.startsWith("0x")
     ? (serverConfig.keeperPrivateKey as Hex)
     : (`0x${serverConfig.keeperPrivateKey}` as Hex);
-  return privateKeyToAccount(pk, { nonceManager });
+  // No viem nonceManager: Bloxroute and some RPCs reject "gapped-nonce" sends when
+  // local nonce gets ahead of chain after a failed eth_sendRawTransaction.
+  return privateKeyToAccount(pk);
 }
 
 export function keeperExecutorAddress(): Address {
@@ -348,6 +364,10 @@ export async function readVaultInvestableAssets(): Promise<bigint> {
 }
 
 export async function ensureTreasuryRecipientApproved(recipient: Address): Promise<void> {
+  if (serverConfig.skipVaultTreasuryRecipientApproval) {
+    return;
+  }
+
   const chainId = vaultChainId();
   const vault = vaultAddress();
   const client = publicClient(chainId);
@@ -359,6 +379,10 @@ export async function ensureTreasuryRecipientApproved(recipient: Address): Promi
   })) as boolean;
 
   if (approved) return;
+
+  console.info(
+    `[keeper] treasury recipient not approved on-chain; sending setTreasuryRecipient vault=${vault} recipient=${recipient} chainId=${chainId}`,
+  );
 
   const hash = await walletClient(chainId).writeContract({
     address: vault,
@@ -398,6 +422,47 @@ export async function registerVaultPositionOnchain(input: {
       input.amount,
       BigInt(input.destinationChainId),
       externalPositionIdHex(input.externalPositionId),
+    ],
+    account: keeperAccount(),
+    chain: chainForId(chainId),
+  });
+  await publicClient(chainId).waitForTransactionReceipt({ hash });
+  return {
+    positionId: nextId.toString(),
+    txHash: hash,
+  };
+}
+
+/** One tx: vault bookkeeping + transfer to LiYieldExecutor + LI.FI (reverts together if routing fails). */
+export async function registerVaultPositionWithLifiOnchain(input: {
+  targetId: string;
+  recipientAddress: Address;
+  amount: bigint;
+  destinationChainId: number;
+  externalPositionId: string;
+  lifiCalldata: Hex;
+}): Promise<{ positionId: string; txHash: Hex }> {
+  const chainId = vaultChainId();
+  const vault = vaultAddress();
+  await ensureTreasuryRecipientApproved(input.recipientAddress);
+
+  const nextId = (await publicClient(chainId).readContract({
+    address: vault,
+    abi: vaultKeeperAbi,
+    functionName: "nextManagedPositionId",
+  })) as bigint;
+
+  const hash = await walletClient(chainId).writeContract({
+    address: vault,
+    abi: vaultKeeperAbi,
+    functionName: "deployToTargetWithPositionAndExecute",
+    args: [
+      targetIdHex(input.targetId),
+      input.recipientAddress,
+      input.amount,
+      BigInt(input.destinationChainId),
+      externalPositionIdHex(input.externalPositionId),
+      input.lifiCalldata,
     ],
     account: keeperAccount(),
     chain: chainForId(chainId),

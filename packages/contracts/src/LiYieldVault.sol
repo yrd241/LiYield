@@ -8,6 +8,12 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 
+/// @notice Recipient hook used for atomic deploy: vault transfers assets then calls this in the same tx.
+interface ILiYieldExecutorVaultHook {
+    function executeFromVault(address token, uint256 amount, bytes32 targetId, bytes calldata lifiCalldata)
+        external;
+}
+
 /// @title LiYieldVault
 /// @notice ERC-4626 vault whose shares are the protocol `liToken`. Underlying assets are deposited here;
 ///         routing into external vaults via LI.FI Composer is expected to be executed by keepers or users off-chain.
@@ -29,6 +35,20 @@ contract LiYieldVault is ERC4626, AccessControl, Pausable {
         None,
         Active,
         Closed
+    }
+
+    enum RedeemRequestStatus {
+        Pending,
+        Fulfilled,
+        Cancelled
+    }
+
+    struct RedeemRequest {
+        address owner;
+        address receiver;
+        uint256 shares;
+        uint256 requestedAt;
+        RedeemRequestStatus status;
     }
 
     struct TargetPosition {
@@ -59,6 +79,8 @@ contract LiYieldVault is ERC4626, AccessControl, Pausable {
     error InvalidFeeConfig();
     error EmergencyModeNotActive();
     error EmergencyModeActive();
+    error NotRequestOwner();
+    error RequestNotPending();
 
     uint256 public totalDeployedAssets;
     uint256 public nextManagedPositionId = 1;
@@ -66,6 +88,12 @@ contract LiYieldVault is ERC4626, AccessControl, Pausable {
     uint256 public lastFeeAccruedAt;
     address public feeRecipient;
     bool public emergencyMode;
+
+    uint256 public nextRedeemRequestId = 1;
+    uint256 public totalPendingRedeemShares;
+    mapping(uint256 requestId => RedeemRequest) public redeemRequests;
+    uint256[] private _pendingRequestIds;
+    mapping(uint256 requestId => uint256 index) private _pendingRequestIndex;
 
     mapping(bytes32 targetId => TargetPosition position) public targetPositions;
     mapping(uint256 positionId => ManagedPosition position) public managedPositions;
@@ -110,6 +138,9 @@ contract LiYieldVault is ERC4626, AccessControl, Pausable {
         uint256 newValue,
         uint256 totalDeployedAssets
     );
+    event RedeemRequested(uint256 indexed requestId, address indexed owner, address indexed receiver, uint256 shares);
+    event RedeemFulfilled(uint256 indexed requestId, address indexed receiver, uint256 shares, uint256 assets);
+    event RedeemCancelled(uint256 indexed requestId, address indexed owner, uint256 shares);
     event TreasuryRecipientUpdated(address indexed recipient, bool approved);
     event FeeConfigUpdated(address indexed feeRecipient, uint256 managementFeeBps);
     event ManagementFeeAccrued(address indexed feeRecipient, uint256 feeAssets, uint256 feeShares);
@@ -146,6 +177,23 @@ contract LiYieldVault is ERC4626, AccessControl, Pausable {
 
     function availableIdleAssets() public view returns (uint256) {
         return IERC20(asset()).balanceOf(address(this));
+    }
+
+    /// @notice Idle assets not reserved for pending redeem requests.
+    function freeIdleAssets() public view returns (uint256) {
+        uint256 idle = availableIdleAssets();
+        uint256 reserved = pendingRedeemAssetsNeeded();
+        return idle > reserved ? idle - reserved : 0;
+    }
+
+    /// @notice Total assets needed to fulfill all pending redeem requests at current NAV.
+    function pendingRedeemAssetsNeeded() public view returns (uint256) {
+        return convertToAssets(totalPendingRedeemShares);
+    }
+
+    /// @notice Returns all currently pending redeem request IDs.
+    function getPendingRedeemRequestIds() external view returns (uint256[] memory) {
+        return _pendingRequestIds;
     }
 
     function deployedAssets(bytes32 targetId) public view returns (uint256) {
@@ -213,15 +261,15 @@ contract LiYieldVault is ERC4626, AccessControl, Pausable {
     function maxWithdraw(address owner) public view override returns (uint256) {
         if (paused()) return 0;
         uint256 ownerAssets = super.maxWithdraw(owner);
-        uint256 idleAssets = availableIdleAssets();
-        return ownerAssets < idleAssets ? ownerAssets : idleAssets;
+        uint256 freeIdle = freeIdleAssets();
+        return ownerAssets < freeIdle ? ownerAssets : freeIdle;
     }
 
     function maxRedeem(address owner) public view override returns (uint256) {
         if (paused()) return 0;
         uint256 ownerShares = super.maxRedeem(owner);
-        uint256 idleShares = convertToShares(availableIdleAssets());
-        return ownerShares < idleShares ? ownerShares : idleShares;
+        uint256 freeShares = convertToShares(freeIdleAssets());
+        return ownerShares < freeShares ? ownerShares : freeShares;
     }
 
     function deposit(uint256 assets, address receiver) public override whenNotPaused returns (uint256) {
@@ -265,18 +313,15 @@ contract LiYieldVault is ERC4626, AccessControl, Pausable {
         positionId = deployToTargetWithPosition(targetId, recipient, amount, block.chainid, bytes32(0));
     }
 
-    function deployToTargetWithPosition(
+    /// @dev Shared bookkeeping + emit; callers perform transfer (and optional hook) afterward so a failed
+    ///      LI.FI call reverts the entire transaction and rolls back accounting.
+    function _bookManagedDeploy(
         bytes32 targetId,
         address recipient,
         uint256 amount,
         uint256 destinationChainId,
         bytes32 externalPositionId
-    )
-        public
-        onlyRole(KEEPER_ROLE)
-        whenNotPaused
-        returns (uint256 positionId)
-    {
+    ) internal returns (uint256 positionId, uint256 targetDeployedAfter, uint256 totalDeployedAfter) {
         if (targetId == bytes32(0) || recipient == address(0)) {
             revert InvalidTarget();
         }
@@ -286,7 +331,7 @@ contract LiYieldVault is ERC4626, AccessControl, Pausable {
         if (!approvedTreasuryRecipients[recipient]) {
             revert TreasuryRecipientNotApproved();
         }
-        if (availableIdleAssets() < amount) {
+        if (freeIdleAssets() < amount) {
             revert InsufficientIdleAssets();
         }
 
@@ -310,6 +355,37 @@ contract LiYieldVault is ERC4626, AccessControl, Pausable {
         });
         targetManagedPositionIds[targetId].push(positionId);
 
+        targetDeployedAfter = position.deployedAssets;
+        totalDeployedAfter = totalDeployedAssets;
+    }
+
+    function _transferAndExecuteLifi(
+        address recipient,
+        address asset_,
+        uint256 amount,
+        bytes32 targetId,
+        bytes calldata lifiCalldata
+    ) internal {
+        IERC20(asset_).safeTransfer(recipient, amount);
+        ILiYieldExecutorVaultHook(recipient).executeFromVault(asset_, amount, targetId, lifiCalldata);
+    }
+
+    function deployToTargetWithPosition(
+        bytes32 targetId,
+        address recipient,
+        uint256 amount,
+        uint256 destinationChainId,
+        bytes32 externalPositionId
+    )
+        public
+        onlyRole(KEEPER_ROLE)
+        whenNotPaused
+        returns (uint256 positionId)
+    {
+        (uint256 pid, uint256 targetDeployedAfter, uint256 totalDeployedAfter) =
+            _bookManagedDeploy(targetId, recipient, amount, destinationChainId, externalPositionId);
+        positionId = pid;
+
         IERC20(asset()).safeTransfer(recipient, amount);
         emit AssetsDeployed(
             positionId,
@@ -318,8 +394,41 @@ contract LiYieldVault is ERC4626, AccessControl, Pausable {
             amount,
             destinationChainId,
             externalPositionId,
-            position.deployedAssets,
-            totalDeployedAssets
+            targetDeployedAfter,
+            totalDeployedAfter
+        );
+    }
+
+    /// @notice Same as `deployToTargetWithPosition` but atomically forwards `lifiCalldata` on `recipient`
+    ///         (LiYieldExecutor) in the same transaction. If the hook reverts, no state changes remain.
+    function deployToTargetWithPositionAndExecute(
+        bytes32 targetId,
+        address recipient,
+        uint256 amount,
+        uint256 destinationChainId,
+        bytes32 externalPositionId,
+        bytes calldata lifiCalldata
+    )
+        external
+        onlyRole(KEEPER_ROLE)
+        whenNotPaused
+        returns (uint256 positionId)
+    {
+        (uint256 pid, uint256 targetDeployedAfter, uint256 totalDeployedAfter) =
+            _bookManagedDeploy(targetId, recipient, amount, destinationChainId, externalPositionId);
+        positionId = pid;
+
+        _transferAndExecuteLifi(recipient, asset(), amount, targetId, lifiCalldata);
+
+        emit AssetsDeployed(
+            positionId,
+            targetId,
+            recipient,
+            amount,
+            destinationChainId,
+            externalPositionId,
+            targetDeployedAfter,
+            totalDeployedAfter
         );
     }
 
@@ -477,6 +586,81 @@ contract LiYieldVault is ERC4626, AccessControl, Pausable {
         _burn(owner, shares);
         IERC20(asset()).safeTransfer(receiver, assets);
         emit EmergencyIdleRedeemed(owner, receiver, shares, assets);
+    }
+
+    // ─── Redeem Queue ────────────────────────────────────────────────────────
+
+    /// @notice Request an async redemption. Shares are locked in the vault until
+    ///         the keeper calls fulfillRedeemBatch once enough idle liquidity is available.
+    function requestRedeem(uint256 shares, address receiver) external whenNotPaused returns (uint256 requestId) {
+        if (emergencyMode) revert EmergencyModeActive();
+        if (shares == 0 || receiver == address(0)) revert InvalidAmount();
+
+        _transfer(msg.sender, address(this), shares);
+
+        requestId = nextRedeemRequestId++;
+        redeemRequests[requestId] = RedeemRequest({
+            owner: msg.sender,
+            receiver: receiver,
+            shares: shares,
+            requestedAt: block.timestamp,
+            status: RedeemRequestStatus.Pending
+        });
+        _pendingRequestIndex[requestId] = _pendingRequestIds.length;
+        _pendingRequestIds.push(requestId);
+        totalPendingRedeemShares += shares;
+
+        emit RedeemRequested(requestId, msg.sender, receiver, shares);
+    }
+
+    /// @notice Fulfill one or more pending redeem requests. Caller must ensure
+    ///         availableIdleAssets() >= sum of assets owed before calling.
+    function fulfillRedeemBatch(uint256[] calldata requestIds) external onlyRole(KEEPER_ROLE) whenNotPaused {
+        accrueManagementFee();
+        for (uint256 i = 0; i < requestIds.length; i++) {
+            _fulfillRedeem(requestIds[i]);
+        }
+    }
+
+    function _fulfillRedeem(uint256 requestId) internal {
+        RedeemRequest storage req = redeemRequests[requestId];
+        if (req.status != RedeemRequestStatus.Pending) revert RequestNotPending();
+
+        uint256 assets = convertToAssets(req.shares);
+        if (availableIdleAssets() < assets) revert InsufficientIdleAssets();
+
+        req.status = RedeemRequestStatus.Fulfilled;
+        _removePendingRequest(requestId);
+        totalPendingRedeemShares -= req.shares;
+
+        _burn(address(this), req.shares);
+        IERC20(asset()).safeTransfer(req.receiver, assets);
+
+        emit RedeemFulfilled(requestId, req.receiver, req.shares, assets);
+    }
+
+    /// @notice Cancel a pending redeem request. Only the original owner may cancel.
+    function cancelRedeem(uint256 requestId) external {
+        RedeemRequest storage req = redeemRequests[requestId];
+        if (req.owner != msg.sender) revert NotRequestOwner();
+        if (req.status != RedeemRequestStatus.Pending) revert RequestNotPending();
+
+        req.status = RedeemRequestStatus.Cancelled;
+        _removePendingRequest(requestId);
+        totalPendingRedeemShares -= req.shares;
+
+        _transfer(address(this), req.owner, req.shares);
+
+        emit RedeemCancelled(requestId, req.owner, req.shares);
+    }
+
+    function _removePendingRequest(uint256 requestId) internal {
+        uint256 idx = _pendingRequestIndex[requestId];
+        uint256 lastId = _pendingRequestIds[_pendingRequestIds.length - 1];
+        _pendingRequestIds[idx] = lastId;
+        _pendingRequestIndex[lastId] = idx;
+        _pendingRequestIds.pop();
+        delete _pendingRequestIndex[requestId];
     }
 
     function pause() external onlyRole(PAUSER_ROLE) {

@@ -118,6 +118,56 @@ test("executeKeeperAllocationPlan registers vault position and executes route", 
   assert.equal(run.tasks[0].routeExecutionId, "lifi-exec-1");
 });
 
+test("executeKeeperAllocationPlan uses single atomic tx when registerVaultPositionWithRoute is set", async () => {
+  const calls: string[] = [];
+  const plan = allocationPlan();
+  const planWithTx = {
+    ...plan,
+    allocations: plan.allocations.map((item, index) =>
+      index === 0 && item.quote
+        ? {
+            ...item,
+            quote: {
+              ...item.quote,
+              routeId: "route-atomic",
+              transactionRequest: {
+                to: "0x00000000000000000000000000000000000000aa",
+                data: "0xcafe",
+                chainId: 8453,
+              },
+            },
+          }
+        : item
+    ),
+  };
+
+  const run = await executeKeeperAllocationPlan(
+    planWithTx,
+    {
+      now: () => new Date("2026-04-08T00:00:00.000Z"),
+      idGenerator: ({ item }) => `position:${item.targetId}`,
+      registerVaultPositionWithRoute: async (input) => {
+        calls.push(`atomic:${input.targetId}:${input.lifiCalldata}`);
+        return { positionId: "9", txHash: "0xatomic" };
+      },
+      registerVaultPosition: async () => {
+        throw new Error("should not be called");
+      },
+      executeRoute: async () => {
+        throw new Error("should not be called");
+      },
+    },
+    { dryRun: false }
+  );
+
+  assert.deepEqual(calls, ["atomic:morpho:0xcafe"]);
+  assert.equal(run.summary.succeeded, 1);
+  assert.equal(run.tasks[0].positionId, "9");
+  assert.equal(run.tasks[0].vaultTxHash, "0xatomic");
+  assert.equal(run.tasks[0].routeTxHash, "0xatomic");
+  assert.equal(run.tasks[0].routeExecutionId, "route-atomic");
+});
+
 test("executeKeeperAllocationPlan records failed adapter execution without stopping other task accounting", async () => {
   const run = await executeKeeperAllocationPlan(
     allocationPlan(),
