@@ -4,7 +4,7 @@ import "@rainbow-me/rainbowkit/styles.css";
 import { RainbowKitProvider, getDefaultConfig, lightTheme } from "@rainbow-me/rainbowkit";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { defineChain } from "viem";
-import { WagmiProvider, fallback, http } from "wagmi";
+import { WagmiProvider, cookieStorage, createStorage, fallback, http, noopStorage } from "wagmi";
 import { mainnet, arbitrum, base, optimism, polygon, avalanche, bsc, linea, zkSync, polygonZkEvm, scroll, gnosis } from "wagmi/chains";
 
 import { LocaleProvider } from "../lib/i18n/LocaleProvider";
@@ -64,6 +64,9 @@ const config = getDefaultConfig({
   projectId: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID || "liyield-demo",
   chains,
   transports,
+  storage: createStorage({
+    storage: typeof window === "undefined" ? noopStorage : cookieStorage,
+  }),
   ssr: true,
 });
 
