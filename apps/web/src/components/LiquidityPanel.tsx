@@ -6,6 +6,7 @@ import { useAccount, useConfig, useReadContracts, useWriteContract } from "wagmi
 import { BaseError, formatUnits, maxUint256, parseUnits, zeroAddress } from "viem";
 
 import { contracts, hasDemoDeployment } from "../lib/contracts";
+import { UI_REFRESH_INTERVAL_MS } from "../lib/polling";
 
 const ZERO = BigInt(0);
 
@@ -79,7 +80,7 @@ export function LiquidityPanel() {
         functionName: "insuranceFundBalance",
       },
     ],
-    query: { enabled },
+    query: { enabled, refetchInterval: UI_REFRESH_INTERVAL_MS },
   });
 
   const walletShares = reads.data?.[0].result as bigint | undefined;

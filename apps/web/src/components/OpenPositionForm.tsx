@@ -8,6 +8,7 @@ import { formatUnits, maxUint256, parseUnits, type Hex, zeroAddress } from "viem
 import { fetchTradingTerms, type TradingTerm } from "../lib/api";
 import { contracts, hasDemoDeployment, termId as fallbackTermId } from "../lib/contracts";
 import { formatAnnualizedReturnFromBps } from "../lib/format";
+import { UI_REFRESH_INTERVAL_MS } from "../lib/polling";
 
 type Side = "long" | "short";
 const ZERO = BigInt(0);
@@ -24,6 +25,7 @@ export function useOrderPanelState(selectedTerm?: TradingTerm | null) {
   const user = address ?? zeroAddress;
   const [side, setSide] = useState<Side>("long");
   const [notionalInput, setNotionalInput] = useState("10");
+  const [collateralInput, setCollateralInput] = useState("");
   const [activeTermId, setActiveTermId] = useState<Hex>(fallbackTermId);
   const [activeTermLabel, setActiveTermLabel] = useState("Demo Term");
   const [activeTermCode, setActiveTermCode] = useState("TERM-7D-001");
@@ -112,6 +114,7 @@ export function useOrderPanelState(selectedTerm?: TradingTerm | null) {
     ],
     query: {
       enabled: hasDemoDeployment,
+      refetchInterval: UI_REFRESH_INTERVAL_MS,
     },
   });
 
@@ -135,8 +138,26 @@ export function useOrderPanelState(selectedTerm?: TradingTerm | null) {
           ? quotedRate - RATE_BUFFER
           : ZERO;
   const minimumCollateral = initialMarginBps > ZERO ? (notional * initialMarginBps) / BigInt(10_000) : ZERO;
-  const collateral = minimumCollateral;
-  const collateralInput = formatTokenInput(minimumCollateral);
+  useEffect(() => {
+    setCollateralInput((current) => {
+      const fallback = formatTokenInput(minimumCollateral);
+      if (!current.trim()) return fallback;
+      try {
+        return parseUnits(current, 18) < minimumCollateral ? fallback : current;
+      } catch {
+        return fallback;
+      }
+    });
+  }, [minimumCollateral]);
+
+  const collateral = useMemo(() => {
+    try {
+      return collateralInput ? parseUnits(collateralInput, 18) : ZERO;
+    } catch {
+      return ZERO;
+    }
+  }, [collateralInput]);
+  const isCollateralBelowMinimum = collateral < minimumCollateral;
   const estimatedFee = (notional * openFeeBps) / BigInt(10_000);
   const requiredCollateral = collateral + estimatedFee;
   const collateralShortfall =
@@ -156,6 +177,7 @@ export function useOrderPanelState(selectedTerm?: TradingTerm | null) {
     notionalInput,
     setNotionalInput,
     collateralInput,
+    setCollateralInput,
     activeTermId,
     activeTermLabel,
     activeTermCode,
@@ -171,6 +193,7 @@ export function useOrderPanelState(selectedTerm?: TradingTerm | null) {
     termMarket,
     limitRate,
     minimumCollateral,
+    isCollateralBelowMinimum,
     estimatedFee,
     requiredCollateral,
     collateralShortfall,
@@ -275,6 +298,7 @@ export function OpenPositionForm({
     notionalInput,
     setNotionalInput,
     collateralInput,
+    setCollateralInput,
     activeTermId,
     activeTermLabel,
     activeTermCode,
@@ -288,6 +312,7 @@ export function OpenPositionForm({
     quotedRate,
     limitRate,
     minimumCollateral,
+    isCollateralBelowMinimum,
     estimatedFee,
     requiredCollateral,
     collateralShortfall,
@@ -301,6 +326,7 @@ export function OpenPositionForm({
     hasDemoDeployment &&
     notional > ZERO &&
     collateral > ZERO &&
+    !isCollateralBelowMinimum &&
     quotedRate !== undefined &&
     limitRate !== undefined &&
     hasEnoughWalletShares &&
@@ -381,7 +407,7 @@ export function OpenPositionForm({
             Margin
             <input
               value={collateralInput}
-              readOnly
+              onChange={(e) => setCollateralInput(e.target.value)}
               className="mt-2 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none"
             />
           </label>
@@ -406,6 +432,11 @@ export function OpenPositionForm({
           <div>Required margin: {Number(requiredCollateral) / 1e18} liYIELD</div>
         </div>
 
+        {isCollateralBelowMinimum && notional > ZERO ? (
+          <div className="mt-3 text-xs font-medium text-rose-300">
+            Margin must be at least {Number(minimumCollateral) / 1e18} liYIELD.
+          </div>
+        ) : null}
         {needsAutoDeposit && collateral > ZERO ? (
           <div className="mt-3 text-xs font-medium text-amber-300">Missing margin will be auto-deposited before opening.</div>
         ) : null}

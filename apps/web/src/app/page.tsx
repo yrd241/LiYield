@@ -14,6 +14,7 @@ import { WeightBar } from "../components/WeightBar";
 import { fetchIndex, type IndexWeightMode } from "../lib/api";
 import { apiUrl } from "../lib/env";
 import { formatPct, formatUsd } from "../lib/format";
+import { UI_REFRESH_INTERVAL_MS } from "../lib/polling";
 
 export default function Home() {
   const { t } = useLocale();
@@ -22,7 +23,8 @@ export default function Home() {
   const q = useQuery({
     queryKey: ["index", etfId, mode],
     queryFn: () => fetchIndex(mode, etfId),
-    refetchInterval: 60_000,
+    refetchInterval: UI_REFRESH_INTERVAL_MS,
+    refetchIntervalInBackground: true,
   });
 
   const metrics = useMemo(() => {

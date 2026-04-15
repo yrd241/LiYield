@@ -5,6 +5,7 @@ import { useAccount, useReadContracts, useWriteContract, useWaitForTransactionRe
 import { formatUnits, maxUint256, parseUnits, zeroAddress } from "viem";
 
 import { contracts, hasDemoDeployment } from "../lib/contracts";
+import { UI_REFRESH_INTERVAL_MS } from "../lib/polling";
 
 const ZERO = BigInt(0);
 
@@ -51,7 +52,7 @@ export function CollateralPanel() {
         args: [user],
       },
     ],
-    query: { enabled },
+    query: { enabled, refetchInterval: UI_REFRESH_INTERVAL_MS },
   });
 
   const walletShares = data.data?.[0].result as bigint | undefined;

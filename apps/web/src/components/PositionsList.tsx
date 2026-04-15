@@ -7,6 +7,7 @@ import { formatUnits, parseUnits } from "viem";
 import { contracts, hasDemoDeployment } from "../lib/contracts";
 import { fetchTradingTerms, type TradingTerm } from "../lib/api";
 import { formatAnnualizedReturnFromBps, formatPct, formatUsd } from "../lib/format";
+import { UI_REFRESH_INTERVAL_MS } from "../lib/polling";
 
 const ZERO = BigInt(0);
 const BPS = BigInt(10_000);
@@ -31,17 +32,25 @@ export function PositionsList() {
 
   useEffect(() => {
     let cancelled = false;
+    let timer: number | undefined;
 
-    fetchTradingTerms()
-      .then((result) => {
+    async function loadTradingTerms() {
+      try {
+        const result = await fetchTradingTerms();
         if (!cancelled) setTradingTerms(result);
-      })
-      .catch(() => {
+      } catch {
         if (!cancelled) setTradingTerms(undefined);
-      });
+      }
+    }
+
+    void loadTradingTerms();
+    timer = window.setInterval(() => {
+      void loadTradingTerms();
+    }, UI_REFRESH_INTERVAL_MS);
 
     return () => {
       cancelled = true;
+      if (timer !== undefined) window.clearInterval(timer);
     };
   }, []);
 
@@ -59,7 +68,7 @@ export function PositionsList() {
   const nextPosition = useReadContract({
     ...contracts.yieldSwapMarket,
     functionName: "nextPositionId",
-    query: { enabled: isConnected && hasDemoDeployment },
+    query: { enabled: isConnected && hasDemoDeployment, refetchInterval: UI_REFRESH_INTERVAL_MS },
   });
 
   const ids = useMemo(() => {
@@ -73,7 +82,10 @@ export function PositionsList() {
       functionName: "positions",
       args: [id],
     })),
-    query: { enabled: isConnected && hasDemoDeployment && ids.length > 0 },
+    query: {
+      enabled: isConnected && hasDemoDeployment && ids.length > 0,
+      refetchInterval: UI_REFRESH_INTERVAL_MS,
+    },
   });
 
   const mine = useMemo(() => {
@@ -110,7 +122,10 @@ export function PositionsList() {
       functionName: "getAccountHealth",
       args: [position.owner as `0x${string}`, position.termId],
     })),
-    query: { enabled: isConnected && hasDemoDeployment && mine.length > 0 },
+    query: {
+      enabled: isConnected && hasDemoDeployment && mine.length > 0,
+      refetchInterval: UI_REFRESH_INTERVAL_MS,
+    },
   });
 
   const termMarkets = useReadContracts({
@@ -119,13 +134,16 @@ export function PositionsList() {
       functionName: "termMarkets",
       args: [position.termId],
     })),
-    query: { enabled: isConnected && hasDemoDeployment && mine.length > 0 },
+    query: {
+      enabled: isConnected && hasDemoDeployment && mine.length > 0,
+      refetchInterval: UI_REFRESH_INTERVAL_MS,
+    },
   });
 
   const collateralPrice = useReadContract({
     ...contracts.yieldSwapMarket,
     functionName: "collateralPriceUsd",
-    query: { enabled: isConnected && hasDemoDeployment },
+    query: { enabled: isConnected && hasDemoDeployment, refetchInterval: UI_REFRESH_INTERVAL_MS },
   });
 
   async function liquidate(positionId: bigint, closeNotional: bigint) {

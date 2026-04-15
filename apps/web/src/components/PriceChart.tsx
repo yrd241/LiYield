@@ -5,12 +5,14 @@ import { useQuery } from "@tanstack/react-query";
 
 import { fetchPriceHistory } from "../lib/api";
 import { formatUsd } from "../lib/format";
+import { UI_REFRESH_INTERVAL_MS } from "../lib/polling";
 
 export function PriceChart({ etfId }: { etfId: string }) {
   const q = useQuery({
     queryKey: ["price-history", etfId],
     queryFn: () => fetchPriceHistory(etfId, 48),
-    refetchInterval: 60_000,
+    refetchInterval: UI_REFRESH_INTERVAL_MS,
+    refetchIntervalInBackground: true,
   });
 
   const chart = useMemo(() => {

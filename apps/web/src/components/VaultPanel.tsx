@@ -16,7 +16,15 @@ import { readContract, waitForTransactionReceipt } from "wagmi/actions";
 import { encodeFunctionData, formatUnits, getAddress, maxUint256, parseUnits, zeroAddress } from "viem";
 import type { Address } from "viem";
 
-import { contracts, hasDemoDeployment, liYieldVaultAbi, VAULT_BASE_ADDRESS, hasBaseDeployment } from "../lib/contracts";
+import {
+  contracts,
+  demoDeployment,
+  hasDemoDeployment,
+  liYieldVaultAbi,
+  localChainId,
+  VAULT_BASE_ADDRESS,
+  hasBaseDeployment,
+} from "../lib/contracts";
 import {
   ASSET_DECIMALS,
   BASE_CHAIN_ID,
@@ -26,6 +34,7 @@ import {
 } from "../lib/constants";
 import { env } from "../lib/env";
 import { useLocale } from "../lib/i18n/LocaleProvider";
+import { UI_REFRESH_INTERVAL_MS } from "../lib/polling";
 
 const ZERO = BigInt(0);
 /** Slider 0…1000 → 0%…100% in 0.1% steps. */
@@ -73,18 +82,23 @@ const erc20Abi = [
   },
 ] as const;
 
-function formatUsdc(value?: bigint) {
+function formatToken(
+  value: bigint | undefined,
+  decimals: number,
+  maximumFractionDigits: number = 2
+) {
   if (value === undefined) return "—";
-  return Number(formatUnits(value, ASSET_DECIMALS)).toLocaleString("en-US", {
-    maximumFractionDigits: 2,
+  return Number(formatUnits(value, decimals)).toLocaleString("en-US", {
+    maximumFractionDigits,
   });
 }
 
+function formatUsdc(value?: bigint) {
+  return formatToken(value, ASSET_DECIMALS);
+}
+
 function formatShares(value?: bigint) {
-  if (value === undefined) return "—";
-  return Number(formatUnits(value, ASSET_DECIMALS)).toLocaleString("en-US", {
-    maximumFractionDigits: 4,
-  });
+  return formatToken(value, ASSET_DECIMALS, 4);
 }
 
 /** Human-readable amount for the deposit input (no trailing zeros). */
@@ -156,6 +170,7 @@ export function VaultPanel() {
   const [depositStep, setDepositStep] = useState<DepositStep>("idle");
   const [executorHoldings, setExecutorHoldings] = useState<bigint | null>(null);
   const [lastRedeemKind, setLastRedeemKind] = useState<"redeem" | "requestRedeem" | null>(null);
+  const [hasMounted, setHasMounted] = useState(false);
 
   const sourceChainId =
     isConnected && connectedChainId !== undefined ? connectedChainId : BASE_CHAIN_ID;
@@ -185,6 +200,7 @@ export function VaultPanel() {
       return null;
     }
   }, []);
+  const demoUserAddress = useMemo(() => getAddress(demoDeployment.demoUser), []);
 
   // Write hooks
   const { writeContractAsync, isPending: writePending, error: writeError } = useWriteContract();
@@ -202,6 +218,10 @@ export function VaultPanel() {
   /** liYIELD shares: demo vault uses 18-decimal mock path; Base vault uses USDC/share 6 decimals. */
   const redeemInputDecimals = isLocalDemo ? 18 : ASSET_DECIMALS;
   const [localAnvilChainId, setLocalAnvilChainId] = useState<number | null>(null);
+
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
 
   useEffect(() => {
     if (!isLocalDemo) {
@@ -280,7 +300,7 @@ export function VaultPanel() {
     }
   }, [redeemInput, redeemInputDecimals]);
 
-  const user = address ?? zeroAddress;
+  const user = isLocalDemo ? (address ? getAddress(address) : demoUserAddress) : address ?? zeroAddress;
 
   const lifiErc20Spender = useMemo((): Address | undefined => {
     if (!lifiQuote) return undefined;
@@ -322,7 +342,10 @@ export function VaultPanel() {
         chainId: BASE_CHAIN_ID,
       },
     ],
-    query: { enabled: isConnected && hasBaseDeployment },
+    query: {
+      enabled: isConnected && hasBaseDeployment,
+      refetchInterval: UI_REFRESH_INTERVAL_MS,
+    },
   });
 
   // Source-chain USDC balance: single readContract on selected chain (multicall batch was flaky for mainnet RPC).
@@ -342,6 +365,7 @@ export function VaultPanel() {
         !isBase &&
         evmNumericChainId !== undefined &&
         Boolean(usdcAddress),
+      refetchInterval: UI_REFRESH_INTERVAL_MS,
     },
   });
 
@@ -354,9 +378,16 @@ export function VaultPanel() {
         args: [user],
         chainId: localAnvilChainId ?? undefined,
       },
+      {
+        address: contracts.vault.address,
+        abi: liYieldVaultAbi,
+        functionName: "availableIdleAssets",
+        chainId: localAnvilChainId ?? undefined,
+      },
     ],
     query: {
-      enabled: isConnected && isLocalDemo && localAnvilChainId != null,
+      enabled: isLocalDemo && localAnvilChainId != null,
+      refetchInterval: UI_REFRESH_INTERVAL_MS,
     },
   });
 
@@ -366,10 +397,11 @@ export function VaultPanel() {
     address: contracts.vault.address,
     abi: liYieldVaultAbi,
     functionName: "balanceOf",
-    args: address ? [getAddress(address)] : undefined,
+    args: [user],
     chainId: localAnvilChainId ?? undefined,
     query: {
-      enabled: isConnected && isLocalDemo && localAnvilChainId != null && Boolean(address),
+      enabled: isLocalDemo && localAnvilChainId != null,
+      refetchInterval: UI_REFRESH_INTERVAL_MS,
     },
   });
 
@@ -387,6 +419,7 @@ export function VaultPanel() {
 
   const sourceUsdcBalance = isBase ? baseUsdcBalance : crossChainUsdcBalance;
   const demoTokenBalance = demoBalanceReads.data?.[0].result as bigint | undefined;
+  const demoVaultAssets = demoBalanceReads.data?.[1].result as bigint | undefined;
 
   const depositBalanceWei = useMemo(() => {
     if (isLocalDemo) return demoTokenBalance;
@@ -769,9 +802,11 @@ export function VaultPanel() {
     ? Math.ceil(lifiQuote.estimate.executionDuration / 60)
     : null;
 
-  const sourceName = !isConnected
-    ? t("source_evm")
-    : selectedChain?.name ?? t("source_chain", { id: connectedChainId ?? 0 });
+  const sourceName = isLocalDemo
+    ? t("source_chain", { id: localAnvilChainId ?? localChainId })
+    : !hasMounted || !isConnected
+      ? t("source_evm")
+      : selectedChain?.name ?? t("source_chain", { id: connectedChainId ?? 0 });
   const chainSelectLocked = isPending;
 
   const isCrossChainDeposit = !isLocalDemo && !isBase;
@@ -837,7 +872,9 @@ export function VaultPanel() {
         <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
           <div className="text-xs text-white/50">{t("vault_usdcBal", { name: sourceName })}</div>
           <div className="mt-2 text-xl font-semibold text-white">
-            {isBase
+            {isLocalDemo
+              ? formatToken(demoTokenBalance, depositInputDecimals)
+              : isBase
               ? formatUsdc(baseUsdcBalance)
               : crossChainUsdcBalancePending
                 ? "…"
@@ -846,11 +883,19 @@ export function VaultPanel() {
         </div>
         <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
           <div className="text-xs text-white/50">{t("vault_shareBal")}</div>
-          <div className="mt-2 text-xl font-semibold text-white">{formatShares(liYieldBalance)}</div>
+          <div className="mt-2 text-xl font-semibold text-white">
+            {isLocalDemo
+              ? formatToken(demoVaultShareBalance, redeemInputDecimals, 4)
+              : formatShares(liYieldBalance)}
+          </div>
         </div>
         <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
           <div className="text-xs text-white/50">{t("vault_assets")}</div>
-          <div className="mt-2 text-xl font-semibold text-white">{formatUsdc(vaultIdleAssets)}</div>
+          <div className="mt-2 text-xl font-semibold text-white">
+            {isLocalDemo
+              ? formatToken(demoVaultAssets, depositInputDecimals)
+              : formatUsdc(vaultIdleAssets)}
+          </div>
         </div>
       </div>
 

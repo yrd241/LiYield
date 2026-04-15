@@ -9,6 +9,8 @@ PRIVATE_KEY="${PRIVATE_KEY:-0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae
 RPC_URL="${LIYIELD_RPC_URL:-http://127.0.0.1:8545}"
 DEPLOYMENT_FILE="${LIYIELD_KEEPER_DEPLOYMENT_FILE:-packages/contracts/deployments/contracts.local.json}"
 WEB_PORT="${WEB_PORT:-3030}"
+NEXT_PUBLIC_API_BASE="${NEXT_PUBLIC_API_BASE:-http://127.0.0.1:8787}"
+NEXT_PUBLIC_FORCE_LOCAL_DEMO="${NEXT_PUBLIC_FORCE_LOCAL_DEMO:-true}"
 KEEPER_PRIVATE_KEY="${LIYIELD_KEEPER_PRIVATE_KEY:-${PRIVATE_KEY}}"
 ORACLE_PRIVATE_KEY="${LIYIELD_ORACLE_PRIVATE_KEY:-${PRIVATE_KEY}}"
 TERM_MANAGER_PRIVATE_KEY="${LIYIELD_TERM_MANAGER_PRIVATE_KEY:-${PRIVATE_KEY}}"
@@ -81,7 +83,10 @@ SERVER_PID=$!
 echo "Starting web app..."
 (
   cd "${ROOT_DIR}"
-  WEB_PORT="${WEB_PORT}" npm run web:dev >"${WEB_LOG}" 2>&1
+  NEXT_PUBLIC_API_BASE="${NEXT_PUBLIC_API_BASE}" \
+  NEXT_PUBLIC_FORCE_LOCAL_DEMO="${NEXT_PUBLIC_FORCE_LOCAL_DEMO}" \
+  WEB_PORT="${WEB_PORT}" \
+  npm run web:dev >"${WEB_LOG}" 2>&1
 ) &
 WEB_PID=$!
 
@@ -91,6 +96,8 @@ Demo stack is starting.
 - Anvil RPC: ${RPC_URL}
 - Server:    http://127.0.0.1:8787
 - Web:       http://127.0.0.1:${WEB_PORT}
+- API base:  ${NEXT_PUBLIC_API_BASE}
+- Local demo token mode: ${NEXT_PUBLIC_FORCE_LOCAL_DEMO}
 
 Default background services now start with the server:
 - auto refresh / ETF price history

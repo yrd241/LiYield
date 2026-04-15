@@ -13,6 +13,7 @@ import { PositionsList } from "../../components/PositionsList";
 import { TermReturnChart } from "../../components/TermReturnChart";
 import { TopNav } from "../../components/TopNav";
 import { fetchTradingTerms, type TradingTerm } from "../../lib/api";
+import { UI_REFRESH_INTERVAL_MS } from "../../lib/polling";
 
 function SidebarSection({
   title,
@@ -49,7 +50,8 @@ export default function YieldSwapPage() {
   const termsQuery = useQuery({
     queryKey: ["trading-terms"],
     queryFn: fetchTradingTerms,
-    refetchInterval: 60_000,
+    refetchInterval: UI_REFRESH_INTERVAL_MS,
+    refetchIntervalInBackground: true,
   });
 
   const termOptions = useMemo(() => {

@@ -1,6 +1,7 @@
 import type { Address, Hex } from "viem";
 import deployment from "./generated/contracts.local.json";
 import baseDeployment from "./generated/contracts.base.json";
+import { env } from "./env";
 
 export const demoDeployment = deployment as {
   chainId: number;
@@ -32,6 +33,7 @@ export const hasDemoDeployment =
   demoDeployment.yieldSwapMarket !== "0x0000000000000000000000000000000000000000";
 
 export const hasBaseDeployment =
+  !env.forceLocalDemo &&
   baseContractDeployment.vault !== "0x0000000000000000000000000000000000000000";
 
 /** Vault address on Base mainnet (used for LiFi cross-chain deposits). */

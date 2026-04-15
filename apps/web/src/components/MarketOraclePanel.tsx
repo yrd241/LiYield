@@ -13,6 +13,7 @@ import {
   type TradingTerm,
 } from "../lib/api";
 import { formatAnnualizedReturnFromBps, formatPct, formatUsd } from "../lib/format";
+import { UI_REFRESH_INTERVAL_MS } from "../lib/polling";
 
 function formatTime(input: string | null | undefined): string {
   if (!input) return "—";
@@ -39,7 +40,8 @@ function TermStatusCard({
     queryKey: ["term-status", term?.termId],
     queryFn: () => fetchTermStatus(term!.termId),
     enabled: Boolean(term?.termId),
-    refetchInterval: 60_000,
+    refetchInterval: UI_REFRESH_INTERVAL_MS,
+    refetchIntervalInBackground: true,
   });
 
   return (
@@ -149,7 +151,8 @@ export function MarketOraclePanel() {
   const termsQuery = useQuery({
     queryKey: ["trading-terms"],
     queryFn: fetchTradingTerms,
-    refetchInterval: 60_000,
+    refetchInterval: UI_REFRESH_INTERVAL_MS,
+    refetchIntervalInBackground: true,
   });
 
   const cycleMutation = useMutation({
@@ -195,7 +198,7 @@ export function MarketOraclePanel() {
         <div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 text-xs text-white/45">
           <span className="inline-flex items-center gap-1">
             <Clock3 className="h-3.5 w-3.5" />
-            Terms refresh every 60s
+            Terms refresh every 5s
           </span>
           {cycleMutation.error ? (
             <span className="text-rose-300">

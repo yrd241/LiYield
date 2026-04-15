@@ -8,6 +8,7 @@ import { Activity, CalendarDays, Dot } from "lucide-react";
 import { Card } from "./Card";
 import { fetchTermApyCurve, type TermCurveWindow, type TradingTerm } from "../lib/api";
 import { formatAnnualizedReturnFromBps, formatUsd } from "../lib/format";
+import { UI_REFRESH_INTERVAL_MS } from "../lib/polling";
 
 function formatPointTime(input: string) {
   const date = new Date(input);
@@ -36,7 +37,8 @@ export function TermReturnChart({
     queryKey: ["term-apy-curve", term?.termId, window],
     queryFn: () => fetchTermApyCurve(term!.termId, { limit: 400, window }),
     enabled: Boolean(term?.termId),
-    refetchInterval: 60_000,
+    refetchInterval: UI_REFRESH_INTERVAL_MS,
+    refetchIntervalInBackground: true,
   });
 
   const chart = useMemo(() => {
